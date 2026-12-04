@@ -1,0 +1,313 @@
+/**
+ * 采集编排：
+ *   runProject  项目到期 → 搜索词 × 搜索型源 → 入库 → 匹配所有项目 → 排队抓正文 / AI 研判
+ *   runFeed     订阅源到期 → 抓最新列表 → 先补正文 → 匹配用到它的项目
+ *   ingestItems 本机采集器或外部系统推送进来的内容
+ *
+ * 一条内容入库后会对「所有用到这个源的项目」做一次匹配，所以 A 项目搜到的报道如果也提到了
+ * B 项目的景区，B 项目同样会收录（B 用严格匹配，A 用信任模式）。
+ */
+import { all, get, nowIso, run, tx } from "../db.ts";
+import { config } from "../config.ts";
+import { getCollectSettings } from "../settings.ts";
+import { urlKey } from "../lib/normalize.ts";
+import { backoffDelayMs } from "../lib/pool.ts";
+import { compileRule, DocTexts, matchRule } from "./matcher.ts";
+import { effectiveQueries, getProject, listProjects, ruleFor, type ProjectRow } from "./projects.ts";
+import { effectiveSources, getSource, listSources, markCollectorSeen, recordSourceResult, sourceApplies, sourceAvailability, sourceMode, type SourceRow } from "./sources.ts";
+import { executeSearch, http as baseHttp, throttled } from "./search/index.ts";
+import { hostKeyOf } from "../lib/pool.ts";
+import { fetchFeed, type ListConfig } from "./fetchers.ts";
+import { fetchArticle } from "./content.ts";
+import { createMention, queueContentFetch, upsertItem, type ItemRow, type MentionInfo } from "./store.ts";
+import { runningFeeds, runningProjects } from "./state.ts";
+import type { RawItem } from "./types.ts";
+import type { ProjectInput, RunTask } from "../../shared/types.ts";
+
+type Hooks = { afterRun: () => void };
+let hooks: Hooks = { afterRun: () => undefined };
+/** 采集结束后的回调（唤醒正文抓取与 AI 研判），由调度器设置 */
+export function setRunnerHooks(h: Hooks): void {
+  hooks = h;
+}
+
+/* ------------------------------------------------------------------ *
+ * 采集记录
+ * ------------------------------------------------------------------ */
+
+function startRun(kind: "project" | "feed" | "ingest", opts: { projectId?: number | null; sourceId?: string | null; trigger: string }): number {
+  return run(
+    "INSERT INTO runs (kind, project_id, source_id, trigger, started_at) VALUES (?, ?, ?, ?, ?)",
+    kind, opts.projectId ?? null, opts.sourceId ?? null, opts.trigger, nowIso(),
+  ).lastInsertRowid;
+}
+
+function finishRun(id: number, r: { status: string; fetched: number; inserted: number; matched: number; error: string | null; tasks: RunTask[] }): void {
+  run(
+    "UPDATE runs SET finished_at = ?, status = ?, fetched = ?, inserted = ?, matched = ?, error = ?, detail = ? WHERE id = ?",
+    nowIso(), r.status, r.fetched, r.inserted, r.matched, r.error ? r.error.slice(0, 500) : null, JSON.stringify(r.tasks).slice(0, 60_000), id,
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 入库 + 匹配
+ * ------------------------------------------------------------------ */
+
+export type ProcessContext = { via: MentionInfo["via"]; query: string | null; originProjectId: number | null };
+export type ProcessResult = { inserted: number; matched: number };
+
+/** 用到这个源的项目；发起本次采集的项目即使已停用也算（停用只是不再自动采集，手动采集仍要收录）。 */
+function projectsFor(source: SourceRow, projects: ProjectRow[], originProjectId: number | null = null): ProjectRow[] {
+  return projects.filter((p) => (p.enabled || p.id === originProjectId) && sourceApplies(source, p));
+}
+
+function mentionCount(itemId: number): number {
+  return get<{ n: number }>("SELECT COUNT(*) AS n FROM mentions WHERE item_id = ?", itemId)?.n ?? 0;
+}
+
+export function processItems(items: RawItem[], source: SourceRow, ctx: ProcessContext): ProcessResult {
+  const projects = projectsFor(source, listProjects(), ctx.originProjectId);
+  let inserted = 0;
+  let matched = 0;
+  tx(() => {
+    for (const raw of items) {
+      const up = upsertItem(raw, source);
+      if (!up) continue;
+      if (up.isNew) inserted += 1;
+      const texts = new DocTexts({ title: up.item.title, summary: up.item.summary, content: up.item.content });
+      for (const p of projects) {
+        const trusted = ctx.originProjectId === p.id ? ctx.query : null;
+        const res = matchRule(ruleFor(p), texts, trusted);
+        if (!res) continue;
+        const id = createMention(p, up.item, { via: ctx.via, query: ctx.originProjectId === p.id ? ctx.query : null, terms: res.terms });
+        if (id) matched += 1;
+      }
+      if (source.fetchContent && mentionCount(up.id) > 0) queueContentFetch(up.item);
+    }
+  });
+  return { inserted, matched };
+}
+
+/** 正文抓到后，用完整内容对其它项目再做一次严格匹配。 */
+export function rematchItem(itemId: number): number {
+  const item = get<ItemRow>("SELECT * FROM items WHERE id = ?", itemId);
+  if (!item) return 0;
+  const source = getSource(item.source_id);
+  if (!source) return 0;
+  const texts = new DocTexts({ title: item.title, summary: item.summary, content: item.content });
+  let n = 0;
+  for (const p of projectsFor(source, listProjects())) {
+    const res = matchRule(ruleFor(p), texts);
+    if (res && createMention(p, item, { via: "rematch", query: null, terms: res.terms })) n += 1;
+  }
+  return n;
+}
+
+const SCAN_LIMIT = 20_000;
+
+/** 项目规则变化后：用新规则把最近 N 天库里的内容重新匹配一遍（只增不删）。 */
+export function rematchProject(projectId: number, days = 30): number {
+  const p = getProject(projectId);
+  if (!p || !p.enabled) return 0;
+  const since = new Date(Date.now() - days * 86_400_000).toISOString();
+  const sources = new Map(listSources().map((s) => [s.id, s]));
+  const rule = ruleFor(p);
+  let n = 0;
+  tx(() => {
+    for (const item of all<ItemRow>("SELECT * FROM items WHERE first_seen_at >= ? ORDER BY id DESC LIMIT ?", since, SCAN_LIMIT)) {
+      const s = sources.get(item.source_id);
+      if (!s || !sourceApplies(s, p)) continue;
+      const res = matchRule(rule, { title: item.title, summary: item.summary, content: item.content });
+      if (res && createMention(p, item, { via: "rematch", query: null, terms: res.terms })) n += 1;
+    }
+  });
+  if (n) hooks.afterRun();
+  return n;
+}
+
+export type PreviewSample = { title: string; url: string; siteName: string | null; platform: string; publishedAt: string | null; terms: string[] };
+
+/** 规则预览：不写库，只看最近 N 天已入库内容里会命中哪些。 */
+export function previewRule(input: Pick<ProjectInput, "keywords" | "mustWords" | "excludeWords">, days = 30): { scanned: number; matched: number; samples: PreviewSample[] } {
+  const rule = compileRule(input);
+  const since = new Date(Date.now() - days * 86_400_000).toISOString();
+  const rows = all<ItemRow>("SELECT * FROM items WHERE first_seen_at >= ? ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT ?", since, SCAN_LIMIT);
+  const samples: PreviewSample[] = [];
+  let matched = 0;
+  for (const item of rows) {
+    const res = matchRule(rule, { title: item.title, summary: item.summary, content: item.content });
+    if (!res) continue;
+    matched += 1;
+    if (samples.length < 20) {
+      samples.push({ title: item.title, url: item.url, siteName: item.site_name, platform: item.platform, publishedAt: item.published_at, terms: res.terms });
+    }
+  }
+  return { scanned: rows.length, matched, samples };
+}
+
+/* ------------------------------------------------------------------ *
+ * 项目采集
+ * ------------------------------------------------------------------ */
+
+export type RunSummary = { runId: number; status: string; fetched: number; inserted: number; matched: number; tasks: RunTask[] };
+
+function msg(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export async function runProject(projectId: number, trigger: "schedule" | "manual" = "schedule"): Promise<RunSummary | null> {
+  if (runningProjects.has(projectId)) return null;
+  const project = getProject(projectId);
+  if (!project) return null;
+  runningProjects.add(projectId);
+  const runId = startRun("project", { projectId, trigger });
+  const tasks: RunTask[] = [];
+  const log = (m: string) => console.log(`[project ${projectId}] ${m}`);
+  try {
+    const sources = effectiveSources(project).filter((s) => sourceMode(s.type) === "search" && s.type !== "local");
+    const queries = effectiveQueries(project);
+    const limit = getCollectSettings().resultsPerQuery;
+    // 源与源之间并行，同一个源内按搜索词串行；站点调度器负责限速
+    await Promise.all(
+      sources.map(async (source) => {
+        const availability = sourceAvailability(source);
+        if (!availability.available) {
+          tasks.push({ sourceId: source.id, sourceName: source.name, query: null, status: "skipped", fetched: 0, inserted: 0, matched: 0, error: availability.reason, ms: 0 });
+          return;
+        }
+        let ok = 0;
+        let fetched = 0;
+        let consecutiveFails = 0;
+        let lastError: string | null = null;
+        for (const query of queries) {
+          if (consecutiveFails >= 2) {
+            tasks.push({ sourceId: source.id, sourceName: source.name, query, status: "skipped", fetched: 0, inserted: 0, matched: 0, error: "该源连续失败，本轮跳过", ms: 0 });
+            continue;
+          }
+          const t0 = Date.now();
+          try {
+            const items = await executeSearch(source, query, limit, log);
+            const r = processItems(items, source, { via: "search", query, originProjectId: project.id });
+            tasks.push({ sourceId: source.id, sourceName: source.name, query, status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, error: null, ms: Date.now() - t0 });
+            ok += 1;
+            fetched += items.length;
+            consecutiveFails = 0;
+          } catch (err) {
+            lastError = msg(err);
+            consecutiveFails += 1;
+            tasks.push({ sourceId: source.id, sourceName: source.name, query, status: "failed", fetched: 0, inserted: 0, matched: 0, error: lastError.slice(0, 300), ms: Date.now() - t0 });
+            log(`${source.name}「${query}」失败：${lastError}`);
+          }
+        }
+        if (queries.length) recordSourceResult(source.id, ok ? "ok" : "failed", ok ? null : lastError, fetched);
+      }),
+    );
+    const sum = (k: "fetched" | "inserted" | "matched") => tasks.reduce((n, t) => n + t[k], 0);
+    const attempted = tasks.filter((t) => t.status !== "skipped");
+    const failed = attempted.filter((t) => t.status === "failed");
+    const status = !attempted.length ? (tasks.length ? "failed" : "ok") : !failed.length ? "ok" : failed.length === attempted.length ? "failed" : "partial";
+    const error = !attempted.length && tasks.length ? "没有可用的搜索源" : failed.length ? failed.map((t) => `${t.sourceName}：${t.error}`).slice(0, 3).join("；") : null;
+    const summary: RunSummary = { runId, status, fetched: sum("fetched"), inserted: sum("inserted"), matched: sum("matched"), tasks };
+    finishRun(runId, { ...summary, error });
+    const next = new Date(Date.now() + project.intervalHours * 3_600_000).toISOString();
+    run("UPDATE projects SET last_run_at = ?, last_status = ?, last_error = ?, next_run_at = CASE WHEN enabled = 1 THEN ? ELSE NULL END WHERE id = ?", nowIso(), status, error, next, project.id);
+    return summary;
+  } catch (err) {
+    finishRun(runId, { status: "failed", fetched: 0, inserted: 0, matched: 0, error: msg(err), tasks });
+    const next = new Date(Date.now() + project.intervalHours * 3_600_000).toISOString();
+    run("UPDATE projects SET last_run_at = ?, last_status = 'failed', last_error = ?, next_run_at = CASE WHEN enabled = 1 THEN ? ELSE NULL END WHERE id = ?", nowIso(), msg(err), next, project.id);
+    return null;
+  } finally {
+    runningProjects.delete(projectId);
+    hooks.afterRun();
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 订阅源采集
+ * ------------------------------------------------------------------ */
+
+const FEED_LIMIT = 50;
+const FEED_CONTENT_PER_RUN = 20;
+
+/** 订阅源先补正文再匹配：栏目页往往只有标题，景区名常常只出现在正文里。 */
+async function fillNewContents(items: RawItem[]): Promise<number> {
+  const fresh = items.filter((it) => !it.content && !get("SELECT 1 FROM items WHERE url_key = ?", urlKey(it.url))).slice(0, FEED_CONTENT_PER_RUN);
+  let n = 0;
+  await Promise.all(
+    fresh.map(async (it) => {
+      const a = await fetchArticle(it.url, { allowPrivate: config.allowPrivateUrls }).catch(() => null);
+      if (!a) return;
+      it.content = a.content;
+      it.publishedAt ??= a.publishedAt;
+      it.siteName ??= a.siteName;
+      n += 1;
+    }),
+  );
+  return n;
+}
+
+export async function runFeed(sourceId: string, trigger: "schedule" | "manual" = "schedule"): Promise<RunSummary | null> {
+  const source = getSource(sourceId);
+  if (!source || sourceMode(source.type) !== "feed" || runningFeeds.has(sourceId)) return null;
+  runningFeeds.add(sourceId);
+  const runId = startRun("feed", { sourceId, trigger });
+  const t0 = Date.now();
+  try {
+    const cfg = source.config as unknown as ListConfig;
+    const items = await fetchFeed(throttled(hostKeyOf(cfg.url, source.id), 3_000, baseHttp()), source.type as "rss" | "html" | "json", cfg, FEED_LIMIT);
+    if (source.fetchContent) await fillNewContents(items);
+    const r = processItems(items, source, { via: "feed", query: null, originProjectId: null });
+    const task: RunTask = { sourceId, sourceName: source.name, query: null, status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, error: null, ms: Date.now() - t0 };
+    finishRun(runId, { status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, error: null, tasks: [task] });
+    recordSourceResult(sourceId, "ok", null, items.length);
+    run("UPDATE sources SET next_run_at = ? WHERE id = ?", new Date(Date.now() + source.intervalHours * 3_600_000).toISOString(), sourceId);
+    return { runId, status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, tasks: [task] };
+  } catch (err) {
+    const error = msg(err);
+    const task: RunTask = { sourceId, sourceName: source.name, query: null, status: "failed", fetched: 0, inserted: 0, matched: 0, error, ms: Date.now() - t0 };
+    finishRun(runId, { status: "failed", fetched: 0, inserted: 0, matched: 0, error, tasks: [task] });
+    recordSourceResult(sourceId, "failed", error, 0);
+    const delay = backoffDelayMs(source.intervalHours * 3_600_000, source.failStreak + 1);
+    run("UPDATE sources SET next_run_at = ? WHERE id = ?", new Date(Date.now() + delay).toISOString(), sourceId);
+    return { runId, status: "failed", fetched: 0, inserted: 0, matched: 0, tasks: [task] };
+  } finally {
+    runningFeeds.delete(sourceId);
+    hooks.afterRun();
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 外部推送（本机采集器、采购的数据服务）
+ * ------------------------------------------------------------------ */
+
+export type IngestInput = { sourceId: string; projectId: number | null; query: string | null; items: RawItem[] };
+
+export function ingestItems(input: IngestInput): ProcessResult & { runId: number } {
+  const source = getSource(input.sourceId);
+  if (!source) throw new Error(`信息源 ${input.sourceId} 不存在`);
+  if (!source.enabled) throw new Error(`信息源「${source.name}」已停用`);
+  if (source.type === "local" && source.config.site !== "push") markCollectorSeen();
+  const project = input.projectId ? getProject(input.projectId) : null;
+  if (input.projectId && !project) throw new Error(`项目 ${input.projectId} 不存在`);
+  const runId = startRun("ingest", { projectId: project?.id ?? null, sourceId: source.id, trigger: "ingest" });
+  const r = processItems(input.items, source, { via: "ingest", query: input.query, originProjectId: project?.id ?? null });
+  const task: RunTask = { sourceId: source.id, sourceName: source.name, query: input.query, status: "ok", fetched: input.items.length, inserted: r.inserted, matched: r.matched, error: null, ms: 0 };
+  finishRun(runId, { status: "ok", fetched: input.items.length, inserted: r.inserted, matched: r.matched, error: null, tasks: [task] });
+  recordSourceResult(source.id, "ok", null, input.items.length);
+  hooks.afterRun();
+  return { ...r, runId };
+}
+
+/** 本机采集器要做的任务：每个启用的项目 × 用到的本机源（抖音 / 小红书）。 */
+export function collectorTasks(): { site: string; sourceId: string; projectId: number; projectName: string; queries: string[] }[] {
+  const locals = listSources().filter((s) => s.type === "local" && s.config.site !== "push");
+  const out: { site: string; sourceId: string; projectId: number; projectName: string; queries: string[] }[] = [];
+  for (const p of listProjects()) {
+    if (!p.enabled) continue;
+    for (const s of locals) {
+      if (sourceApplies(s, p)) out.push({ site: String(s.config.site), sourceId: s.id, projectId: p.id, projectName: p.name, queries: effectiveQueries(p) });
+    }
+  }
+  return out;
+}

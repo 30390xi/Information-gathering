@@ -1,0 +1,322 @@
+import { useEffect, useMemo, useState } from "react";
+import { Plus, Trash2 } from "lucide-react";
+import type { ProjectInput, ProjectView, SourceView } from "../../../shared/types.ts";
+import { PLATFORM_LABEL, sourceKindText } from "../../../shared/types.ts";
+import { api } from "../lib/api.ts";
+import { useApi, useDebounced } from "../lib/hooks.ts";
+import { fmtTime } from "../lib/format.ts";
+import { navigate } from "../lib/router.ts";
+import { Button, Dialog, ErrorNote, Field, Panel, Spinner, TagInput, Toggle, cx, useToast } from "../ui.tsx";
+import { useProjects } from "../App.tsx";
+
+type Preview = { scanned: number; matched: number; samples: { title: string; url: string; siteName: string | null; platform: string; publishedAt: string | null; terms: string[] }[] };
+
+const EMPTY: ProjectInput = {
+  name: "",
+  description: "",
+  keywords: [],
+  mustWords: [],
+  excludeWords: [],
+  searchQueries: [],
+  sourceIds: [],
+  excludedSourceIds: [],
+  intervalHours: 5,
+  aiEnabled: true,
+  enabled: true,
+};
+
+const INTERVALS = [1, 2, 3, 4, 5, 6, 8, 12, 24];
+
+function queriesFrom(keywords: string[]): string[] {
+  return [...new Set(keywords.map((k) => k.split(/\s*[+＋]\s*/).filter(Boolean).join(" ")).filter(Boolean))].slice(0, 12);
+}
+
+export function ProjectEditor({ id }: { id: number | null }) {
+  const toast = useToast();
+  const { reload: reloadProjects } = useProjects();
+  const existing = useApi<ProjectView>(id ? `/api/projects/${id}` : null);
+  const sources = useApi<SourceView[]>("/api/sources");
+  const [form, setForm] = useState<ProjectInput | null>(id ? null : EMPTY);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    if (id && existing.data && !form) {
+      const p = existing.data;
+      setForm({
+        name: p.name,
+        description: p.description,
+        keywords: p.keywords,
+        mustWords: p.mustWords,
+        excludeWords: p.excludeWords,
+        searchQueries: p.searchQueries,
+        sourceIds: p.sourceIds,
+        excludedSourceIds: p.excludedSourceIds,
+        intervalHours: p.intervalHours,
+        aiEnabled: p.aiEnabled,
+        enabled: p.enabled,
+      });
+    }
+  }, [id, existing.data, form]);
+
+  const ruleKey = useDebounced(form ? JSON.stringify([form.keywords, form.mustWords, form.excludeWords]) : "", 700);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!ruleKey) return;
+    const [keywords, mustWords, excludeWords] = JSON.parse(ruleKey) as string[][];
+    if (!keywords?.length) {
+      setPreview(null);
+      return;
+    }
+    api.post<Preview>("/api/rules/preview", { keywords, mustWords, excludeWords, days: 30 }).then(
+      (r) => {
+        setPreview(r);
+        setPreviewError(null);
+      },
+      (err: unknown) => setPreviewError(err instanceof Error ? err.message : String(err)),
+    );
+  }, [ruleKey]);
+
+  const set = <K extends keyof ProjectInput>(key: K, value: ProjectInput[K]) => setForm((f) => (f ? { ...f, [key]: value } : f));
+
+  const publicSources = useMemo(() => (sources.data ?? []).filter((s) => s.scope === "public"), [sources.data]);
+  const projectSources = useMemo(() => (sources.data ?? []).filter((s) => s.scope === "project"), [sources.data]);
+
+  if (id && !existing.data) return existing.error ? <ErrorNote message={existing.error} /> : <Spinner />;
+  if (!form) return <Spinner />;
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = id ? await api.put<ProjectView & { rematched?: number }>(`/api/projects/${id}`, form) : await api.post<ProjectView>("/api/projects", form);
+      void reloadProjects();
+      toast(id ? (saved && "rematched" in saved && saved.rematched ? `已保存，按新规则补录了 ${saved.rematched} 条` : "已保存") : "项目已创建，正在采集第一轮");
+      navigate(`/p/${saved.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!id) return;
+    await api.del(`/api/projects/${id}`);
+    void reloadProjects();
+    toast("项目已删除");
+    navigate("/");
+  };
+
+  const effectiveQueries = form.searchQueries.length ? form.searchQueries : queriesFrom(form.keywords);
+
+  return (
+    <div className="max-w-[1180px]">
+      <header className="mb-5">
+        <p className="text-[13px] text-ink-3">{id ? existing.data?.name : "新项目"}</p>
+        <h1 className="mt-1 mb-0 text-[26px] font-bold">{id ? "编辑项目" : "新建项目"}</h1>
+      </header>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+        <div className="space-y-5">
+          <Panel title="基本信息">
+            <div className="space-y-4">
+              <Field label="项目名称">
+                <input className="field" value={form.name} onChange={(e) => set("name", e.target.value)} placeholder="例如：九寨沟" maxLength={40} />
+              </Field>
+              <Field label="项目说明" hint="景区全称、所在地、关注重点。AI 判断「是不是在说这个景区」和情感时会参考。">
+                <textarea className="field" rows={2} value={form.description} onChange={(e) => set("description", e.target.value)} placeholder="例如：九寨沟风景名胜区，位于四川省阿坝州九寨沟县，国家 5A 级景区" maxLength={500} />
+              </Field>
+            </div>
+          </Panel>
+
+          <Panel title="关键词">
+            <div className="space-y-4">
+              <Field group label="主体词" hint={<>命中任意一个就收录。全称、简称、英文名都可以加；用 + 连接表示几个词要同时出现，例如「九寨沟+门票」。</>}>
+                <TagInput label="主体词" value={form.keywords} onChange={(v) => set("keywords", v)} placeholder="输入后按回车，例如：九寨沟、九寨沟景区、Jiuzhaigou" />
+              </Field>
+              <Field group label="限定词（可选）" hint="地名有重名时用：设置后，内容还必须包含其中一个词。例如主体词「黄龙」，限定词「松潘」「景区」「阿坝」，就不会收进杭州黄龙体育中心的新闻。">
+                <TagInput label="限定词" value={form.mustWords} onChange={(v) => set("mustWords", v)} placeholder="不需要可以留空" />
+              </Field>
+              <Field group label="排除词" hint="内容里出现这些词就不收录，例如招聘、二手、同名的其它地方。也支持 + 连接。">
+                <TagInput label="排除词" value={form.excludeWords} onChange={(v) => set("excludeWords", v)} placeholder="例如：招聘、二手、聊城版+九寨沟" />
+              </Field>
+              <Field
+                group
+                label="搜索词（可选）"
+                hint={
+                  <>
+                    去各个平台搜索时用的词，最多 12 个。留空时直接用主体词：
+                    {effectiveQueries.length ? effectiveQueries.map((q) => `「${q}」`).join("") : "（先填主体词）"}。想专门盯负面可以加「九寨沟 投诉」「九寨沟 排队」这类组合。
+                  </>
+                }
+              >
+                <TagInput label="搜索词" value={form.searchQueries} onChange={(v) => set("searchQueries", v)} placeholder="留空则用主体词" max={12} />
+              </Field>
+            </div>
+          </Panel>
+
+          <Panel title="信息源">
+            {!sources.data ? (
+              <Spinner />
+            ) : (
+              <div className="space-y-5">
+                <fieldset className="border-0 p-0">
+                  <legend className="mb-1 text-[13px] font-medium">公共源</legend>
+                  <p className="mb-2 text-[13px] text-ink-3">对所有项目生效，不需要的可以在这里关掉。</p>
+                  <SourceChecklist
+                    list={publicSources}
+                    isOn={(s) => !form.excludedSourceIds.includes(s.id)}
+                    toggle={(s, on) => set("excludedSourceIds", on ? form.excludedSourceIds.filter((x) => x !== s.id) : [...form.excludedSourceIds, s.id])}
+                  />
+                </fieldset>
+                <fieldset className="border-0 p-0">
+                  <legend className="mb-1 text-[13px] font-medium">专属源</legend>
+                  <p className="mb-2 text-[13px] text-ink-3">只对勾选它的项目生效，比如四川的景区勾选「四川主流媒体」。</p>
+                  {projectSources.length ? (
+                    <SourceChecklist list={projectSources} isOn={(s) => form.sourceIds.includes(s.id)} toggle={(s, on) => set("sourceIds", on ? [...form.sourceIds, s.id] : form.sourceIds.filter((x) => x !== s.id))} />
+                  ) : (
+                    <p className="text-[13px] text-ink-2">还没有专属源。</p>
+                  )}
+                  <a href="#/sources/new" className="mt-2 inline-flex items-center gap-1 text-[13px] text-ink-2 underline-offset-2 hover:text-ink hover:underline">
+                    <Plus className="size-3.5" aria-hidden />
+                    添加专属源（例如某个省的媒体官网）
+                  </a>
+                </fieldset>
+              </div>
+            )}
+          </Panel>
+
+          <Panel title="采集与研判">
+            <div className="grid gap-5 sm:grid-cols-2">
+              <Field label="采集频率" hint="每隔多久去各个搜索源搜一轮。频率越高越容易被平台限流。">
+                <select className="field" value={form.intervalHours} onChange={(e) => set("intervalHours", Number(e.target.value))}>
+                  {INTERVALS.map((h) => (
+                    <option key={h} value={h}>
+                      每 {h} 小时
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <div className="space-y-3 pt-6">
+                <label className="flex items-center gap-3">
+                  <Toggle checked={form.aiEnabled} onChange={(v) => set("aiEnabled", v)} label="AI 研判" />
+                  <span>
+                    AI 研判<span className="ml-2 text-[13px] text-ink-3">逐条判断相关性和 1–5 分情感</span>
+                  </span>
+                </label>
+                {id && (
+                  <label className="flex items-center gap-3">
+                    <Toggle checked={form.enabled} onChange={(v) => set("enabled", v)} label="启用项目" />
+                    <span>
+                      启用<span className="ml-2 text-[13px] text-ink-3">停用后不再自动采集，历史数据保留</span>
+                    </span>
+                  </label>
+                )}
+              </div>
+            </div>
+          </Panel>
+
+          {error && <ErrorNote message={error} />}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+            <div className="flex gap-2">
+              <Button variant="primary" busy={saving} onClick={() => void save()}>
+                {id ? "保存修改" : "创建并开始采集"}
+              </Button>
+              <Button variant="ghost" onClick={() => navigate(id ? `/p/${id}` : "/")}>
+                取消
+              </Button>
+            </div>
+            {id && (
+              <Button variant="danger" icon={<Trash2 className="size-4" aria-hidden />} onClick={() => setConfirmDelete(true)}>
+                删除项目
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <aside className="lg:sticky lg:top-20 lg:self-start">
+          <Panel title="规则预览">
+            {!form.keywords.length ? (
+              <p className="text-[13px] text-ink-2">填好主体词后，这里会显示库里最近 30 天已有内容中，哪些会被收录。</p>
+            ) : previewError ? (
+              <ErrorNote message={previewError} />
+            ) : !preview ? (
+              <Spinner label="正在匹配" />
+            ) : preview.scanned === 0 ? (
+              <p className="text-[13px] leading-relaxed text-ink-2">库里还没有内容可以预览。保存后会立即去各个信息源搜索。</p>
+            ) : (
+              <div>
+                <p className="text-[14px]">
+                  最近 30 天的 <span className="num font-semibold">{preview.scanned}</span> 条内容里，有 <span className="num text-[18px] font-semibold">{preview.matched}</span> 条会被收录。
+                </p>
+                <p className="mt-1 text-[12px] text-ink-3">只用库里已有的内容演示规则效果；保存后还会用搜索词去各平台搜新的。</p>
+                <ul className="mt-3 list-none space-y-2 p-0">
+                  {preview.samples.slice(0, 8).map((s) => (
+                    <li key={s.url} className="text-[13px]">
+                      <a href={s.url} target="_blank" rel="noreferrer noopener" className="line-clamp-2 text-ink no-underline hover:underline">
+                        {s.title}
+                      </a>
+                      <span className="text-[12px] text-ink-3">
+                        {s.siteName || PLATFORM_LABEL[s.platform as keyof typeof PLATFORM_LABEL] || ""} {fmtTime(s.publishedAt)} 命中「{s.terms.join("」「")}」
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </Panel>
+        </aside>
+      </div>
+
+      <Dialog
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        title={`删除项目「${existing.data?.name ?? ""}」？`}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
+              取消
+            </Button>
+            <Button variant="danger" onClick={() => void remove()}>
+              删除项目和它的舆情
+            </Button>
+          </>
+        }
+      >
+        <p className="text-ink-2">项目下已采集的舆情、AI 研判和人工校正都会一起删除，不能恢复。只是暂时不想采集的话，可以在「采集与研判」里停用项目。</p>
+      </Dialog>
+    </div>
+  );
+}
+
+function SourceChecklist({ list, isOn, toggle }: { list: SourceView[]; isOn: (s: SourceView) => boolean; toggle: (s: SourceView, on: boolean) => void }) {
+  return (
+    <ul className="grid list-none gap-2 p-0 sm:grid-cols-2">
+      {list.map((s) => {
+        const on = isOn(s);
+        return (
+          <li key={s.id}>
+            <label className={cx("flex cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2", on ? "border-btn/50 bg-sign-wash/50" : "border-line", !s.enabled && "opacity-60")}>
+              <input type="checkbox" checked={on} onChange={(e) => toggle(s, e.target.checked)} className="mt-1 size-4 accent-[var(--c-btn)]" disabled={!s.enabled} />
+              <span className="min-w-0">
+                <span className="block font-medium">{s.name}</span>
+                <span className="block text-[12px] text-ink-3">
+                  {!s.enabled ? "已停用" : s.available ? describe(s) : s.unavailableReason}
+                </span>
+              </span>
+            </label>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function describe(s: SourceView): string {
+  const sites = Array.isArray(s.config.sites) ? (s.config.sites as string[]) : [];
+  if (sites.length) return `限定 ${sites.length} 个域名：${sites.slice(0, 3).join("、")}${sites.length > 3 ? "等" : ""}`;
+  return sourceKindText(s).type;
+}

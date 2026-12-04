@@ -1,0 +1,397 @@
+/**
+ * 管理后台接口（/api/*）。除登录相关接口外都要求已登录（设置了 ADMIN_PASSWORD 时）。
+ */
+import type { Context, Hono } from "hono";
+import { authRequired, checkPassword, clientIp, createApiKey, deleteApiKey, endSession, isLoggedIn, listApiKeys, loginLimiter, revokeApiKey, startSession } from "../auth.ts";
+import { aiBlockReason, pendingAiCount, requeueMentions } from "../ai/sentiment.ts";
+import { testAi } from "../ai/client.ts";
+import { aiSettingsView, cookieStatus, getAiSettings, getCollectSettings, setCookie, updateAiSettings, updateCollectSettings, type AiSettingsPatch } from "../settings.ts";
+import {
+  createProject,
+  deleteProject,
+  getProject,
+  listProjects,
+  rulesChanged,
+  toProjectViews,
+  updateProject,
+  validateProjectInput,
+} from "../collect/projects.ts";
+import { createSource, deleteSource, getSource, listSources, sourceMode, toSourceView, updateSource, validateSourceInput, collectorLastSeen } from "../collect/sources.ts";
+import { previewRule, rematchProject, runFeed, runProject } from "../collect/runner.ts";
+import { executeSearch, http as baseHttp, throttled } from "../collect/search/index.ts";
+import { fetchFeed, type ListConfig } from "../collect/fetchers.ts";
+import { pendingContentCount } from "../collect/content.ts";
+import { runningProjects, isSchedulerOn } from "../collect/state.ts";
+import { hostKeyOf } from "../lib/pool.ts";
+import {
+  exportMentionsCsv,
+  getMentionDetail,
+  listMentions,
+  listRuns,
+  markAllRead,
+  overview,
+  projectStats,
+  relatedMentions,
+  sourceUsage,
+  updateMention,
+  type MentionPatch,
+} from "../queries.ts";
+import { AI_PRESETS, isPlatform, type MentionFilter, type Risk, type SentimentLabel } from "../../shared/types.ts";
+import type { SourceRow } from "../collect/sources.ts";
+
+async function body(c: Context): Promise<Record<string, unknown>> {
+  const v = await c.req.json().catch(() => null);
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+function idParam(c: Context): number {
+  const n = Number(c.req.param("id"));
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+function fail(c: Context, err: unknown, status: 400 | 404 | 409 = 400): Response {
+  return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
+}
+
+const LABELS = new Set(["positive", "neutral", "negative", "pending"]);
+const RISKS = new Set(["none", "low", "medium", "high"]);
+
+/** 从查询参数解析列表筛选条件（管理后台与开放接口共用） */
+export function parseFilter(q: (key: string) => string | undefined): MentionFilter {
+  const f: MentionFilter = {};
+  const days = Number(q("days"));
+  if (Number.isFinite(days) && days > 0) f.days = Math.min(days, 3650);
+  const since = q("since");
+  if (since && !Number.isNaN(Date.parse(since))) f.since = new Date(since).toISOString();
+  const until = q("until");
+  if (until && !Number.isNaN(Date.parse(until))) f.until = new Date(until).toISOString();
+  const label = q("label") ?? q("sentiment");
+  if (label && LABELS.has(label)) f.label = label as SentimentLabel | "pending";
+  const platform = q("platform");
+  if (platform && isPlatform(platform)) f.platform = platform;
+  const source = q("source") ?? q("sourceId");
+  if (source) f.sourceId = source;
+  const risk = q("risk");
+  if (risk && RISKS.has(risk)) f.risk = risk as Risk;
+  const relevance = q("relevance");
+  if (relevance === "relevant" || relevance === "irrelevant" || relevance === "all") f.relevance = relevance;
+  const state = q("state");
+  if (state === "new" || state === "read") f.state = state;
+  const text = q("q");
+  if (text) f.q = text.slice(0, 100);
+  const sort = q("sort");
+  if (sort === "published" || sort === "matched" || sort === "score") f.sort = sort;
+  return f;
+}
+
+function sourceViews() {
+  const usage = sourceUsage();
+  return listSources().map((s) => toSourceView(s, usage.get(s.id) ?? { projectCount: 0, mentions7d: 0 }));
+}
+
+/** 「试抓」：按当前（未保存的）配置真的请求一次，不入库 */
+async function testSource(raw: Record<string, unknown>): Promise<{ ok: boolean; items: unknown[]; error: string | null; ms: number }> {
+  const t0 = Date.now();
+  try {
+    const prev = typeof raw.id === "string" ? getSource(raw.id) ?? undefined : undefined;
+    const input = validateSourceInput({ ...raw, name: raw.name || "试抓" }, prev);
+    const row: SourceRow = {
+      id: prev?.id ?? "test",
+      ...input,
+      builtin: false,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastStatus: null,
+      lastError: null,
+      lastCount: 0,
+      failStreak: 0,
+    };
+    let items;
+    if (sourceMode(row.type) === "search") {
+      const query = typeof raw.query === "string" && raw.query.trim() ? raw.query.trim() : "";
+      if (!query) throw new Error("请填写一个用来试抓的搜索词");
+      items = await executeSearch(row, query, 10, () => undefined);
+    } else {
+      const cfg = row.config as unknown as ListConfig;
+      items = await fetchFeed(throttled(hostKeyOf(cfg.url, "test"), 1_000, baseHttp()), row.type as "rss" | "html" | "json", cfg, 20);
+    }
+    return { ok: items.length > 0, items: items.slice(0, 20), error: items.length ? null : "没有抓到内容（选择器或字段映射可能不对）", ms: Date.now() - t0 };
+  } catch (err) {
+    return { ok: false, items: [], error: err instanceof Error ? err.message : String(err), ms: Date.now() - t0 };
+  }
+}
+
+export function registerAdminRoutes(app: Hono): void {
+  /* ---------- 登录 ---------- */
+  app.get("/api/auth/status", (c) => c.json({ required: authRequired(), loggedIn: isLoggedIn(c) }));
+
+  app.post("/api/auth/login", async (c) => {
+    if (!authRequired()) return c.json({ ok: true });
+    const wait = loginLimiter.take(`login:${clientIp(c)}`, 5, 60_000);
+    if (wait) return c.json({ error: `尝试过于频繁，请 ${wait} 秒后再试` }, 429);
+    const b = await body(c);
+    if (!checkPassword(String(b.password ?? ""))) return c.json({ error: "密码不正确" }, 401);
+    startSession(c);
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/auth/logout", (c) => {
+    endSession(c);
+    return c.json({ ok: true });
+  });
+
+  app.use("/api/*", async (c, next) => {
+    if (c.req.path.startsWith("/api/auth/")) return next();
+    if (!isLoggedIn(c)) return c.json({ error: "请先登录", needLogin: true }, 401);
+    return next();
+  });
+
+  /* ---------- 总览与系统状态 ---------- */
+  app.get("/api/overview", (c) => c.json(overview()));
+
+  app.get("/api/system", (c) =>
+    c.json({
+      authRequired: authRequired(),
+      scheduler: isSchedulerOn(),
+      aiBlockReason: aiBlockReason(),
+      pendingAi: pendingAiCount(),
+      pendingContent: pendingContentCount(),
+      collectorLastSeen: collectorLastSeen(),
+      time: new Date().toISOString(),
+    }),
+  );
+
+  /* ---------- 项目 ---------- */
+  app.get("/api/projects", (c) => c.json(toProjectViews(listProjects())));
+
+  app.post("/api/projects", async (c) => {
+    try {
+      const p = createProject(validateProjectInput(await body(c)));
+      rematchProject(p.id, 30);
+      if (p.enabled) void runProject(p.id, "manual");
+      return c.json(toProjectViews([getProject(p.id)!])[0]);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.get("/api/projects/:id", (c) => {
+    const p = getProject(idParam(c));
+    return p ? c.json(toProjectViews([p])[0]) : fail(c, "项目不存在", 404);
+  });
+
+  app.put("/api/projects/:id", async (c) => {
+    const prev = getProject(idParam(c));
+    if (!prev) return fail(c, "项目不存在", 404);
+    try {
+      const input = validateProjectInput(await body(c), prev);
+      const next = updateProject(prev.id, input);
+      const rematched = rulesChanged(prev, next) ? rematchProject(next.id, 30) : 0;
+      return c.json({ ...toProjectViews([next])[0], rematched });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.delete("/api/projects/:id", (c) => {
+    deleteProject(idParam(c));
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/projects/:id/run", (c) => {
+    const p = getProject(idParam(c));
+    if (!p) return fail(c, "项目不存在", 404);
+    if (runningProjects.has(p.id)) return fail(c, "这个项目正在采集", 409);
+    void runProject(p.id, "manual");
+    return c.json({ started: true });
+  });
+
+  app.post("/api/projects/:id/rematch", async (c) => {
+    const days = Number((await body(c)).days ?? 30);
+    return c.json({ added: rematchProject(idParam(c), Math.min(Math.max(days || 30, 1), 365)) });
+  });
+
+  app.post("/api/projects/:id/reanalyze", async (c) => {
+    const b = await body(c);
+    return c.json({ queued: requeueMentions({ projectId: idParam(c), onlyFailed: b.onlyFailed !== false }) });
+  });
+
+  app.post("/api/projects/:id/read-all", (c) => c.json({ updated: markAllRead(idParam(c)) }));
+
+  app.get("/api/projects/:id/stats", (c) => {
+    const id = idParam(c);
+    if (!getProject(id)) return fail(c, "项目不存在", 404);
+    return c.json(projectStats(id, Number(c.req.query("days") ?? 30)));
+  });
+
+  app.get("/api/projects/:id/mentions", (c) => {
+    const filter = parseFilter((k) => c.req.query(k));
+    const fold = c.req.query("fold") !== "0";
+    return c.json(listMentions(filter, { projectId: idParam(c), fold }, Number(c.req.query("page") ?? 1), Number(c.req.query("pageSize") ?? 30)));
+  });
+
+  app.get("/api/projects/:id/export.csv", (c) => {
+    const p = getProject(idParam(c));
+    if (!p) return fail(c, "项目不存在", 404);
+    const csv = exportMentionsCsv(parseFilter((k) => c.req.query(k)), { projectId: p.id, fold: c.req.query("fold") === "1" });
+    const name = encodeURIComponent(`${p.name}-舆情-${new Date().toISOString().slice(0, 10)}.csv`);
+    return c.body(csv, 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename*=UTF-8''${name}` });
+  });
+
+  app.post("/api/rules/preview", async (c) => {
+    try {
+      const b = await body(c);
+      const input = validateProjectInput({ name: "预览", ...b });
+      return c.json(previewRule(input, Number(b.days ?? 30)));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /* ---------- 舆情条目 ---------- */
+  app.get("/api/mentions", (c) => {
+    const filter = parseFilter((k) => c.req.query(k));
+    const projectId = Number(c.req.query("projectId") ?? 0) || null;
+    return c.json(listMentions(filter, { projectId, fold: c.req.query("fold") !== "0" }, Number(c.req.query("page") ?? 1), Number(c.req.query("pageSize") ?? 30)));
+  });
+
+  app.get("/api/mentions/:id", (c) => {
+    const m = getMentionDetail(idParam(c));
+    return m ? c.json({ ...m, related: relatedMentions(m.id) }) : fail(c, "条目不存在", 404);
+  });
+
+  app.patch("/api/mentions/:id", async (c) => {
+    try {
+      const b = await body(c);
+      const patch: MentionPatch = {};
+      if (b.state === "new" || b.state === "read") patch.state = b.state;
+      if ("manualScore" in b) patch.manualScore = b.manualScore === null ? null : Number(b.manualScore);
+      if ("manualRelevant" in b) patch.manualRelevant = b.manualRelevant === null ? null : Boolean(b.manualRelevant);
+      if ("note" in b) patch.note = b.note === null ? null : String(b.note);
+      const m = updateMention(idParam(c), patch);
+      return m ? c.json(m) : fail(c, "条目不存在", 404);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.post("/api/mentions/:id/reanalyze", (c) => c.json({ queued: requeueMentions({ mentionId: idParam(c) }) }));
+
+  /* ---------- 信息源 ---------- */
+  app.get("/api/sources", (c) => c.json(sourceViews()));
+
+  app.post("/api/sources", async (c) => {
+    try {
+      const s = createSource(validateSourceInput(await body(c)));
+      if (sourceMode(s.type) === "feed" && s.enabled) void runFeed(s.id, "manual");
+      return c.json(sourceViews().find((v) => v.id === s.id));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.put("/api/sources/:id", async (c) => {
+    const prev = getSource(c.req.param("id"));
+    if (!prev) return fail(c, "信息源不存在", 404);
+    try {
+      updateSource(prev.id, validateSourceInput(await body(c), prev));
+      return c.json(sourceViews().find((v) => v.id === prev.id));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.delete("/api/sources/:id", (c) => {
+    try {
+      deleteSource(c.req.param("id"));
+      return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.post("/api/sources/test", async (c) => c.json(await testSource(await body(c))));
+
+  app.post("/api/sources/:id/run", (c) => {
+    const s = getSource(c.req.param("id"));
+    if (!s) return fail(c, "信息源不存在", 404);
+    if (sourceMode(s.type) !== "feed") return fail(c, "搜索型信息源跟随项目采集，请在项目里点「立即采集」");
+    void runFeed(s.id, "manual");
+    return c.json({ started: true });
+  });
+
+  /* ---------- 设置 ---------- */
+  app.get("/api/settings", (c) => c.json({ ai: aiSettingsView(), collect: getCollectSettings(), cookies: cookieStatus(), presets: AI_PRESETS }));
+
+  app.put("/api/settings/ai", async (c) => {
+    try {
+      return c.json(updateAiSettings((await body(c)) as AiSettingsPatch));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.post("/api/settings/ai/test", async (c) => {
+    try {
+      return c.json(await testAi(getAiSettings()));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.put("/api/settings/collect", async (c) => {
+    const b = await body(c);
+    return c.json(
+      updateCollectSettings({
+        ...(b.defaultIntervalHours !== undefined ? { defaultIntervalHours: Number(b.defaultIntervalHours) } : {}),
+        ...(b.resultsPerQuery !== undefined ? { resultsPerQuery: Number(b.resultsPerQuery) } : {}),
+        ...(b.fetchFallback !== undefined ? { fetchFallback: Boolean(b.fetchFallback) } : {}),
+        ...(b.retentionDays !== undefined ? { retentionDays: Number(b.retentionDays) } : {}),
+      }),
+    );
+  });
+
+  app.put("/api/settings/cookies", async (c) => {
+    try {
+      const b = await body(c);
+      return c.json(setCookie("weibo", String(b.weibo ?? "")));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /* ---------- 开放接口密钥 ---------- */
+  app.get("/api/apikeys", (c) => c.json(listApiKeys()));
+
+  app.post("/api/apikeys", async (c) => {
+    try {
+      const b = await body(c);
+      const scopes = (Array.isArray(b.scopes) ? b.scopes : ["read"]).map(String) as ("read" | "ingest")[];
+      const projectIds = Array.isArray(b.projectIds) && b.projectIds.length ? b.projectIds.map(Number).filter((n) => Number.isInteger(n) && n > 0) : null;
+      return c.json(createApiKey({ name: String(b.name ?? ""), scopes, projectIds }));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.post("/api/apikeys/:id/revoke", (c) => {
+    revokeApiKey(idParam(c));
+    return c.json({ ok: true });
+  });
+
+  app.delete("/api/apikeys/:id", (c) => {
+    deleteApiKey(idParam(c));
+    return c.json({ ok: true });
+  });
+
+  /* ---------- 采集记录 ---------- */
+  app.get("/api/runs", (c) =>
+    c.json(
+      listRuns(
+        { projectId: Number(c.req.query("projectId") ?? 0) || undefined, sourceId: c.req.query("sourceId") || undefined, status: c.req.query("status") || undefined },
+        Number(c.req.query("page") ?? 1),
+        Number(c.req.query("pageSize") ?? 30),
+      ),
+    ),
+  );
+}

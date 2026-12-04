@@ -1,0 +1,389 @@
+/**
+ * 信息源管理：内置源、自定义源的增删改查，以及「某个项目实际用哪些源」。
+ *
+ * 作用范围：
+ *   public  公共源，对所有项目生效（项目可以单独关闭）——360 新闻、DeepSeek、B 站、微博、抖音、小红书；
+ *   project 专属源，只对勾选了它的项目生效——比如「四川主流媒体」只给四川的景区用。
+ */
+import { all, get, getSetting, nowIso, parseJson, run, setSetting } from "../db.ts";
+import { encryptSecret, decryptSecret, randomToken } from "../lib/crypto.ts";
+import { deepseekKeyFromAi, getCookieHeader } from "../settings.ts";
+import { JSON_FIELDS } from "./extract.ts";
+import { isPlatform, isSourceType, SOURCE_TYPES, type Platform, type SourceInput, type SourceScope, type SourceType, type SourceView } from "../../shared/types.ts";
+
+export type SourceRow = {
+  id: string;
+  name: string;
+  type: SourceType;
+  platform: Platform;
+  scope: SourceScope;
+  config: Record<string, unknown>;
+  builtin: boolean;
+  enabled: boolean;
+  fetchContent: boolean;
+  intervalHours: number;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+  lastCount: number;
+  failStreak: number;
+};
+
+type DbSource = {
+  id: string;
+  name: string;
+  type: string;
+  platform: string;
+  scope: string;
+  config: string;
+  builtin: number;
+  enabled: number;
+  fetch_content: number;
+  interval_hours: number;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_status: string | null;
+  last_error: string | null;
+  last_count: number;
+  fail_streak: number;
+};
+
+function toRow(r: DbSource): SourceRow {
+  return {
+    id: r.id,
+    name: r.name,
+    type: isSourceType(r.type) ? r.type : "rss",
+    platform: isPlatform(r.platform) ? r.platform : "other",
+    scope: r.scope === "public" ? "public" : "project",
+    config: parseJson<Record<string, unknown>>(r.config, {}),
+    builtin: r.builtin === 1,
+    enabled: r.enabled === 1,
+    fetchContent: r.fetch_content === 1,
+    intervalHours: r.interval_hours,
+    nextRunAt: r.next_run_at,
+    lastRunAt: r.last_run_at,
+    lastStatus: r.last_status,
+    lastError: r.last_error,
+    lastCount: r.last_count,
+    failStreak: r.fail_streak,
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * 内置源与示例
+ * ------------------------------------------------------------------ */
+
+type Seed = SourceInput & { id: string; builtin: boolean };
+
+const SEEDS: Seed[] = [
+  { id: "so360", name: "360 新闻", type: "so360", platform: "news", scope: "public", config: {}, enabled: true, fetchContent: true, intervalHours: 5, builtin: true },
+  { id: "deepseek", name: "DeepSeek 联网搜索", type: "deepseek", platform: "news", scope: "public", config: { days: 3, needContent: true }, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
+  { id: "bili", name: "B 站视频", type: "bili", platform: "video", scope: "public", config: {}, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
+  { id: "weibo", name: "微博", type: "weibo", platform: "weibo", scope: "public", config: {}, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
+  { id: "douyin", name: "抖音", type: "local", platform: "douyin", scope: "public", config: { site: "douyin" }, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
+  { id: "xhs", name: "小红书", type: "local", platform: "xhs", scope: "public", config: { site: "xhs" }, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
+  // 采购的数据服务、自家其他系统通过开放接口 POST /open/v1/ingest 推送进来的内容
+  { id: "push", name: "接口推送", type: "local", platform: "other", scope: "public", config: { site: "push" }, enabled: true, fetchContent: true, intervalHours: 5, builtin: true },
+];
+
+/** 首次启动时放一个专属源示例，演示「按域名站内搜索」；可以随意修改或删除。 */
+const EXAMPLES: Seed[] = [
+  {
+    id: "sichuan-media",
+    name: "四川主流媒体",
+    type: "so360",
+    platform: "news",
+    scope: "project",
+    config: { sites: ["scol.com.cn", "newssc.org", "thecover.cn", "sc.people.com.cn", "sc.cnr.cn", "wlt.sc.gov.cn"] },
+    enabled: true,
+    fetchContent: true,
+    intervalHours: 5,
+    builtin: false,
+  },
+];
+
+function insertSeed(s: Seed): void {
+  const now = nowIso();
+  run(
+    `INSERT OR IGNORE INTO sources (id, name, type, platform, scope, config, builtin, enabled, fetch_content, interval_hours, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    s.id, s.name, s.type, s.platform, s.scope, JSON.stringify(s.config), s.builtin ? 1 : 0, s.enabled ? 1 : 0, s.fetchContent ? 1 : 0, s.intervalHours, now, now,
+  );
+}
+
+export function seedSources(): void {
+  for (const s of SEEDS) insertSeed(s);
+  if (!getSetting<boolean>("seeded_examples", false)) {
+    for (const s of EXAMPLES) insertSeed(s);
+    setSetting("seeded_examples", true);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 查询
+ * ------------------------------------------------------------------ */
+
+export function listSources(): SourceRow[] {
+  return all<DbSource>("SELECT * FROM sources ORDER BY builtin DESC, scope DESC, created_at, id").map(toRow);
+}
+
+export function getSource(id: string): SourceRow | null {
+  const r = get<DbSource>("SELECT * FROM sources WHERE id = ?", id);
+  return r ? toRow(r) : null;
+}
+
+export type ProjectSourcePrefs = { sourceIds: string[]; excludedSourceIds: string[] };
+
+export function sourceApplies(source: SourceRow, project: ProjectSourcePrefs): boolean {
+  if (!source.enabled) return false;
+  return source.scope === "public" ? !project.excludedSourceIds.includes(source.id) : project.sourceIds.includes(source.id);
+}
+
+/** 项目实际生效的信息源（已启用 + 范围匹配）。 */
+export function effectiveSources(project: ProjectSourcePrefs, sources: SourceRow[] = listSources()): SourceRow[] {
+  return sources.filter((s) => sourceApplies(s, project));
+}
+
+export function sourceMode(type: SourceType): "search" | "feed" {
+  return SOURCE_TYPES[type].mode;
+}
+
+/** 搜索型源要用的 DeepSeek 密钥：优先源里单独填的，其次 AI 设置里的 DeepSeek 密钥。 */
+export function deepseekKeyFor(source: SourceRow): string {
+  const enc = typeof source.config.apiKeyEnc === "string" ? source.config.apiKeyEnc : "";
+  if (enc) {
+    try {
+      return decryptSecret(enc);
+    } catch {
+      /* 落到 AI 设置 */
+    }
+  }
+  return deepseekKeyFromAi();
+}
+
+export function collectorLastSeen(): string | null {
+  return getSetting<string | null>("collector_last_seen", null);
+}
+
+export function markCollectorSeen(): void {
+  setSetting("collector_last_seen", nowIso());
+}
+
+/** 源当前能不能用（缺 Cookie、缺密钥、本机采集器没连上等），用于界面提示与跳过采集。 */
+export function sourceAvailability(source: SourceRow): { available: boolean; reason: string | null } {
+  if (source.type === "weibo" && !getCookieHeader("weibo")) return { available: false, reason: "未配置微博 Cookie" };
+  if (source.type === "deepseek" && !deepseekKeyFor(source)) return { available: false, reason: "未配置 DeepSeek 密钥" };
+  if (source.type === "local" && source.config.site !== "push") {
+    const seen = collectorLastSeen();
+    if (!seen || Date.now() - Date.parse(seen) > 24 * 3_600_000) return { available: false, reason: "本机采集器 24 小时内没有连接" };
+  }
+  return { available: true, reason: null };
+}
+
+/* ------------------------------------------------------------------ *
+ * 配置校验与密钥打码
+ * ------------------------------------------------------------------ */
+
+const MASK = "••••••";
+const SECRET_HEADER_RE = /(auth|token|key|secret|cookie|sign|password)/i;
+
+export function cleanDomains(input: unknown): string[] {
+  const arr = Array.isArray(input) ? input : typeof input === "string" ? input.split(/[\s,，、;；]+/) : [];
+  const out: string[] = [];
+  for (const raw of arr) {
+    const d = String(raw ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/[/?#].*$/, "").replace(/^www\./, "");
+    if (!d) continue;
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) throw new Error(`域名「${d}」格式不对，例如 scol.com.cn`);
+    if (!out.includes(d)) out.push(d);
+  }
+  if (out.length > 30) throw new Error("一个信息源最多 30 个域名");
+  return out;
+}
+
+function str(v: unknown, max = 2000): string {
+  return typeof v === "string" ? v.trim().slice(0, max) : "";
+}
+
+function headersOf(v: unknown): Record<string, string> {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    const name = k.trim().toLowerCase();
+    if (name && typeof val === "string") out[name] = val.slice(0, 4096);
+  }
+  return out;
+}
+
+function fieldMapOf(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!v || typeof v !== "object") return out;
+  for (const key of JSON_FIELDS) {
+    const val = str((v as Record<string, unknown>)[key], 200);
+    if (val) out[key] = val;
+  }
+  return out;
+}
+
+const HTML_KEYS = ["itemSelector", "titleSelector", "linkSelector", "summarySelector", "timeSelector", "timeAttr", "authorSelector", "siteSelector", "imageSelector"] as const;
+
+/** 按类型清洗配置；prev 用于保留未修改的打码字段（密钥、敏感请求头）。 */
+export function cleanSourceConfig(type: SourceType, input: Record<string, unknown>, prev: Record<string, unknown> = {}): Record<string, unknown> {
+  switch (type) {
+    case "so360": {
+      const pages = Math.round(Number(input.pages ?? 0));
+      return { sites: cleanDomains(input.sites), ...(pages >= 1 && pages <= 3 ? { pages } : {}) };
+    }
+    case "deepseek": {
+      const out: Record<string, unknown> = {
+        sites: cleanDomains(input.sites),
+        days: Math.min(Math.max(Math.round(Number(input.days ?? 3)) || 0, 0), 30),
+        needContent: input.needContent !== false,
+      };
+      const key = str(input.apiKey, 400);
+      if (key && key !== MASK) out.apiKeyEnc = encryptSecret(key);
+      else if (key === MASK && typeof prev.apiKeyEnc === "string") out.apiKeyEnc = prev.apiKeyEnc;
+      return out;
+    }
+    case "bili":
+    case "weibo":
+      return {};
+    case "local":
+      return { site: input.site === "xhs" || input.site === "push" ? input.site : "douyin" };
+    case "rss":
+    case "html":
+    case "json":
+    case "api": {
+      const url = str(input.url, 2000);
+      if (!/^https?:\/\//i.test(url)) throw new Error("请填写 http(s) 开头的地址");
+      if (type === "api" && !/\{\{\s*query(_raw|_json)?\s*\}\}/.test(url + str(input.body))) throw new Error("搜索接口的地址或请求体里要包含 {{query}}");
+      const prevHeaders = headersOf(prev.headers);
+      const headers = headersOf(input.headers);
+      for (const [k, v] of Object.entries(headers)) if (v === MASK) headers[k] = prevHeaders[k] ?? "";
+      const out: Record<string, unknown> = { url };
+      if (Object.keys(headers).length) out.headers = headers;
+      if (type === "rss") return out;
+      const format = type === "api" ? (input.format === "html" || input.format === "rss" ? input.format : "json") : type;
+      if (type === "api") out.format = format;
+      if (type === "json" || type === "api") {
+        if (input.method === "POST") out.method = "POST";
+        const body = str(input.body, 4000);
+        if (body) out.body = body;
+      }
+      if (format === "json") {
+        const fieldMap = fieldMapOf(input.fieldMap);
+        if (!fieldMap.title || !fieldMap.url) throw new Error("字段映射至少要填标题（title）和链接（url）");
+        out.fieldMap = fieldMap;
+        const listPath = str(input.listPath, 200);
+        if (listPath) out.listPath = listPath;
+      }
+      if (format === "html") {
+        for (const k of HTML_KEYS) {
+          const v = str(input[k], 300);
+          if (v) out[k] = v;
+        }
+        if (!out.itemSelector) throw new Error("请填写条目选择器，例如 ul.news-list > li");
+      }
+      return out;
+    }
+  }
+}
+
+/** 返回给界面的配置：去掉密文，敏感请求头打码。 */
+export function publicConfig(config: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...config };
+  if (typeof out.apiKeyEnc === "string") {
+    delete out.apiKeyEnc;
+    out.apiKey = MASK;
+  }
+  if (out.headers && typeof out.headers === "object") {
+    const masked: Record<string, string> = {};
+    for (const [k, v] of Object.entries(out.headers as Record<string, string>)) masked[k] = SECRET_HEADER_RE.test(k) && v ? MASK : v;
+    out.headers = masked;
+  }
+  return out;
+}
+
+export function validateSourceInput(raw: Record<string, unknown>, prev?: SourceRow): SourceInput {
+  const type = prev?.type ?? raw.type;
+  if (!isSourceType(type)) throw new Error("信息源类型不支持");
+  if (!prev && (type === "bili" || type === "weibo" || type === "local")) throw new Error("该类型是内置源，不能重复添加");
+  const name = str(raw.name, 40) || prev?.name || "";
+  if (!name) throw new Error("请填写信息源名称");
+  const platform = isPlatform(raw.platform) ? raw.platform : prev?.platform ?? "news";
+  const scope: SourceScope = raw.scope === "public" || raw.scope === "project" ? raw.scope : prev?.scope ?? "project";
+  const hours = Number(raw.intervalHours ?? prev?.intervalHours ?? 5);
+  const config = raw.config && typeof raw.config === "object" ? cleanSourceConfig(type, raw.config as Record<string, unknown>, prev?.config) : prev?.config ?? cleanSourceConfig(type, {});
+  return {
+    name,
+    type,
+    platform,
+    scope,
+    config,
+    enabled: raw.enabled === undefined ? prev?.enabled ?? true : Boolean(raw.enabled),
+    fetchContent: raw.fetchContent === undefined ? prev?.fetchContent ?? true : Boolean(raw.fetchContent),
+    intervalHours: Number.isFinite(hours) ? Math.min(Math.max(hours, 1), 168) : 5,
+  };
+}
+
+export function createSource(input: SourceInput): SourceRow {
+  const id = `src-${randomToken(5).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 6) || Date.now().toString(36)}`;
+  const now = nowIso();
+  run(
+    `INSERT INTO sources (id, name, type, platform, scope, config, builtin, enabled, fetch_content, interval_hours, next_run_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+    id, input.name, input.type, input.platform, input.scope, JSON.stringify(input.config), input.enabled ? 1 : 0, input.fetchContent ? 1 : 0, input.intervalHours,
+    sourceMode(input.type) === "feed" ? now : null, now, now,
+  );
+  return getSource(id)!;
+}
+
+export function updateSource(id: string, input: SourceInput): SourceRow {
+  run(
+    `UPDATE sources SET name = ?, platform = ?, scope = ?, config = ?, enabled = ?, fetch_content = ?, interval_hours = ?, updated_at = ? WHERE id = ?`,
+    input.name, input.platform, input.scope, JSON.stringify(input.config), input.enabled ? 1 : 0, input.fetchContent ? 1 : 0, input.intervalHours, nowIso(), id,
+  );
+  return getSource(id)!;
+}
+
+export function deleteSource(id: string): void {
+  const s = getSource(id);
+  if (!s) return;
+  if (s.builtin) throw new Error("内置信息源不能删除，可以停用");
+  run("DELETE FROM sources WHERE id = ?", id);
+}
+
+export function recordSourceResult(id: string, status: "ok" | "failed", error: string | null, count: number): void {
+  run(
+    `UPDATE sources SET last_run_at = ?, last_status = ?, last_error = ?, last_count = ?,
+       fail_streak = CASE WHEN ? = 'ok' THEN 0 ELSE fail_streak + 1 END WHERE id = ?`,
+    nowIso(), status, error ? error.slice(0, 300) : null, count, status, id,
+  );
+}
+
+export function toSourceView(s: SourceRow, extras: { projectCount: number; mentions7d: number }): SourceView {
+  const availability = sourceAvailability(s);
+  return {
+    id: s.id,
+    name: s.name,
+    type: s.type,
+    mode: sourceMode(s.type),
+    platform: s.platform,
+    scope: s.scope,
+    config: publicConfig(s.config),
+    builtin: s.builtin,
+    enabled: s.enabled,
+    fetchContent: s.fetchContent,
+    intervalHours: s.intervalHours,
+    available: availability.available,
+    unavailableReason: availability.reason,
+    nextRunAt: s.nextRunAt,
+    lastRunAt: s.lastRunAt,
+    lastStatus: s.lastStatus,
+    lastError: s.lastError,
+    lastCount: s.lastCount,
+    failStreak: s.failStreak,
+    projectCount: extras.projectCount,
+    mentions7d: extras.mentions7d,
+  };
+}

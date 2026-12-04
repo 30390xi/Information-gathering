@@ -1,0 +1,222 @@
+/**
+ * 开放接口（/open/v1/*），给自家平台调用。
+ *
+ * 鉴权：Authorization: Bearer <API Key>（也可用 X-API-Key 头）。密钥在后台「开放接口」页创建，
+ * 可限定权限（read 读数据 / ingest 推送数据）和可见项目。每个密钥每分钟最多 120 次请求。
+ *
+ * 增量同步：GET /open/v1/mentions?updated_since=<上次拿到的最大 updatedAt>
+ * 按 updatedAt 升序返回；AI 研判完成或人工校正后 updatedAt 会更新，所以情感结论变化也能同步到。
+ */
+import type { Context, Hono } from "hono";
+import { apiLimiter, authenticateApiKey, principalCanSee, type ApiPrincipal, type ApiScope } from "../auth.ts";
+import { getProject, listProjects, toProjectViews } from "../collect/projects.ts";
+import { collectorTasks, ingestItems } from "../collect/runner.ts";
+import { markCollectorSeen } from "../collect/sources.ts";
+import { getMentionDetail, listMentions, projectStats } from "../queries.ts";
+import { parseFilter } from "./admin.ts";
+import { openApiSpec } from "./openapi.ts";
+import { parseDate } from "../lib/normalize.ts";
+import { PLATFORM_LABEL, SENTIMENT_TEXT, isPlatform, type MentionView, type ProjectView } from "../../shared/types.ts";
+import type { RawItem } from "../collect/types.ts";
+
+function err(c: Context, status: 400 | 401 | 403 | 404 | 429, code: string, message: string): Response {
+  return c.json({ error: { code, message } }, status);
+}
+
+function principal(c: Context): ApiPrincipal {
+  return c.get("principal" as never) as ApiPrincipal;
+}
+
+function requireScope(c: Context, scope: ApiScope): Response | null {
+  return principal(c).scopes.includes(scope) ? null : err(c, 403, "forbidden", `该密钥没有 ${scope} 权限`);
+}
+
+function toOpenProject(p: ProjectView) {
+  return {
+    id: p.id,
+    name: p.name,
+    description: p.description,
+    keywords: p.keywords,
+    enabled: p.enabled,
+    intervalHours: p.intervalHours,
+    lastRunAt: p.lastRunAt,
+    nextRunAt: p.nextRunAt,
+    stats: { total: p.stats.total, last24h: p.stats.last24h, week: p.stats.week },
+  };
+}
+
+export function toOpenMention(m: MentionView, content?: string) {
+  return {
+    id: m.id,
+    projectId: m.projectId,
+    projectName: m.projectName,
+    title: m.item.title,
+    url: m.item.url,
+    summary: m.item.summary,
+    ...(content !== undefined ? { content } : {}),
+    platform: m.item.platform,
+    platformName: PLATFORM_LABEL[m.item.platform],
+    source: m.item.sourceName,
+    siteName: m.item.siteName,
+    author: m.item.author,
+    publishedAt: m.item.publishedAt,
+    collectedAt: m.matchedAt,
+    updatedAt: m.updatedAt,
+    relevant: m.effective.relevant,
+    score: m.effective.score,
+    sentiment: m.effective.label,
+    sentimentText: m.effective.label ? SENTIMENT_TEXT[m.effective.label] : null,
+    category: m.ai.category,
+    risk: m.ai.risk,
+    publisher: m.ai.publisher,
+    aiSummary: m.ai.summary,
+    aiReason: m.ai.reason,
+    aiStatus: m.ai.status,
+    manualScore: m.manual.score,
+    terms: m.terms,
+    metrics: m.item.metrics,
+    dupCount: m.dupCount,
+  };
+}
+
+function allowedProjectIds(p: ApiPrincipal): number[] | null {
+  return p.projectIds;
+}
+
+function num(v: string | undefined, fallback: number): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function toRawItem(v: unknown): RawItem | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  const url = typeof o.url === "string" ? o.url.trim() : "";
+  const title = typeof o.title === "string" ? o.title.trim() : "";
+  if (!/^https?:\/\//i.test(url) || !title) return null;
+  const s = (k: string, max: number) => (typeof o[k] === "string" ? (o[k] as string).slice(0, max) : null);
+  const published = typeof o.publishedAt === "number" || typeof o.publishedAt === "string" ? parseDate(o.publishedAt as string | number) : null;
+  const metrics = o.metrics && typeof o.metrics === "object" ? (o.metrics as Record<string, number>) : undefined;
+  return {
+    url,
+    title: title.slice(0, 300),
+    summary: s("summary", 2000),
+    content: s("content", 20_000),
+    author: s("author", 80),
+    siteName: s("siteName", 60),
+    publishedAt: published,
+    imageUrl: s("imageUrl", 600),
+    platform: isPlatform(o.platform) ? o.platform : undefined,
+    metrics,
+    raw: o.raw && typeof o.raw === "object" ? o.raw : undefined,
+  };
+}
+
+export function registerOpenRoutes(app: Hono): void {
+  app.get("/open/v1/openapi.json", (c) => c.json(openApiSpec()));
+
+  app.use("/open/v1/*", async (c, next) => {
+    if (c.req.path === "/open/v1/openapi.json") return next();
+    const p = authenticateApiKey(c);
+    if (!p) return err(c, 401, "unauthorized", "缺少或无效的 API Key（Authorization: Bearer yq_...）");
+    const wait = apiLimiter.take(`key:${p.id}`, 120, 60_000);
+    if (wait) {
+      c.header("Retry-After", String(wait));
+      return err(c, 429, "rate_limited", `请求过于频繁，请 ${wait} 秒后重试`);
+    }
+    c.set("principal" as never, p as never);
+    return next();
+  });
+
+  app.get("/open/v1/projects", (c) => {
+    const denied = requireScope(c, "read");
+    if (denied) return denied;
+    const p = principal(c);
+    const rows = listProjects().filter((r) => principalCanSee(p, r.id));
+    return c.json({ data: toProjectViews(rows).map(toOpenProject) });
+  });
+
+  app.get("/open/v1/projects/:id", (c) => {
+    const denied = requireScope(c, "read");
+    if (denied) return denied;
+    const id = Number(c.req.param("id"));
+    const row = getProject(id);
+    if (!row || !principalCanSee(principal(c), id)) return err(c, 404, "not_found", "项目不存在");
+    return c.json({ data: toOpenProject(toProjectViews([row])[0]!) });
+  });
+
+  const listHandler = (projectId: number | null) => (c: Context) => {
+    const p = principal(c);
+    const filter = parseFilter((k) => c.req.query(k));
+    if (filter.relevance === undefined) filter.relevance = "relevant";
+    const updatedSince = c.req.query("updated_since") ?? c.req.query("updatedSince");
+    const since = updatedSince && !Number.isNaN(Date.parse(updatedSince)) ? new Date(updatedSince).toISOString() : updatedSince ? "invalid" : null;
+    if (since === "invalid") return err(c, 400, "bad_request", "updated_since 不是有效时间");
+    const page = num(c.req.query("page"), 1);
+    const pageSize = Math.min(num(c.req.query("page_size") ?? c.req.query("pageSize"), 50), 200);
+    const r = listMentions(filter, { projectId, projectIds: allowedProjectIds(p), updatedSince: since, fold: c.req.query("fold") === "1" }, page, pageSize);
+    return c.json({ data: r.items.map((m) => toOpenMention(m)), total: r.total, page: r.page, pageSize: r.pageSize });
+  };
+
+  app.get("/open/v1/mentions", (c) => {
+    const denied = requireScope(c, "read");
+    if (denied) return denied;
+    const projectId = Number(c.req.query("project_id") ?? c.req.query("projectId") ?? 0) || null;
+    if (projectId && !principalCanSee(principal(c), projectId)) return err(c, 404, "not_found", "项目不存在");
+    return listHandler(projectId)(c);
+  });
+
+  app.get("/open/v1/projects/:id/mentions", (c) => {
+    const denied = requireScope(c, "read");
+    if (denied) return denied;
+    const id = Number(c.req.param("id"));
+    if (!getProject(id) || !principalCanSee(principal(c), id)) return err(c, 404, "not_found", "项目不存在");
+    return listHandler(id)(c);
+  });
+
+  app.get("/open/v1/mentions/:id", (c) => {
+    const denied = requireScope(c, "read");
+    if (denied) return denied;
+    const m = getMentionDetail(Number(c.req.param("id")));
+    if (!m || !principalCanSee(principal(c), m.projectId)) return err(c, 404, "not_found", "条目不存在");
+    return c.json({ data: toOpenMention(m, m.content) });
+  });
+
+  app.get("/open/v1/projects/:id/stats", (c) => {
+    const denied = requireScope(c, "read");
+    if (denied) return denied;
+    const id = Number(c.req.param("id"));
+    if (!getProject(id) || !principalCanSee(principal(c), id)) return err(c, 404, "not_found", "项目不存在");
+    return c.json({ data: projectStats(id, num(c.req.query("days"), 30)) });
+  });
+
+  app.post("/open/v1/ingest", async (c) => {
+    const denied = requireScope(c, "ingest");
+    if (denied) return denied;
+    const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!b || !Array.isArray(b.items)) return err(c, 400, "bad_request", "请求体需要 items 数组");
+    if (b.items.length > 200) return err(c, 400, "bad_request", "单次最多推送 200 条");
+    const projectId = Number(b.projectId ?? b.project_id ?? 0) || null;
+    if (projectId && !principalCanSee(principal(c), projectId)) return err(c, 403, "forbidden", "该密钥不能写入这个项目");
+    const items = b.items.map(toRawItem).filter((x): x is RawItem => Boolean(x));
+    try {
+      const r = ingestItems({
+        sourceId: typeof b.source === "string" && b.source ? b.source : "push",
+        projectId,
+        query: typeof b.query === "string" ? b.query.slice(0, 60) : null,
+        items,
+      });
+      return c.json({ data: { accepted: items.length, rejected: b.items.length - items.length, inserted: r.inserted, matched: r.matched } });
+    } catch (e) {
+      return err(c, 400, "bad_request", e instanceof Error ? e.message : String(e));
+    }
+  });
+
+  app.get("/open/v1/collector/tasks", (c) => {
+    const denied = requireScope(c, "ingest");
+    if (denied) return denied;
+    const p = principal(c);
+    markCollectorSeen();
+    return c.json({ data: collectorTasks().filter((t) => principalCanSee(p, t.projectId)) });
+  });
+}

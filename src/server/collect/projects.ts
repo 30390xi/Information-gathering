@@ -1,0 +1,280 @@
+/**
+ * 监测项目：增删改查、关键词规则缓存、列表统计。
+ */
+import { all, get, nowIso, parseJson, run } from "../db.ts";
+import { getCollectSettings } from "../settings.ts";
+import { cleanWordList, compileRule, queriesFromKeywords, RULE_LIMITS, type CompiledRule } from "./matcher.ts";
+import { listSources } from "./sources.ts";
+import { runningProjects } from "./state.ts";
+import type { DailyBucket, ProjectInput, ProjectView } from "../../shared/types.ts";
+
+export type ProjectRow = ProjectInput & {
+  id: number;
+  createdAt: string;
+  updatedAt: string;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+};
+
+type DbProject = {
+  id: number;
+  name: string;
+  description: string;
+  keywords: string;
+  must_words: string;
+  exclude_words: string;
+  search_queries: string;
+  source_ids: string;
+  excluded_source_ids: string;
+  interval_hours: number;
+  ai_enabled: number;
+  enabled: number;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_status: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+function toRow(r: DbProject): ProjectRow {
+  return {
+    id: r.id,
+    name: r.name,
+    description: r.description,
+    keywords: parseJson<string[]>(r.keywords, []),
+    mustWords: parseJson<string[]>(r.must_words, []),
+    excludeWords: parseJson<string[]>(r.exclude_words, []),
+    searchQueries: parseJson<string[]>(r.search_queries, []),
+    sourceIds: parseJson<string[]>(r.source_ids, []),
+    excludedSourceIds: parseJson<string[]>(r.excluded_source_ids, []),
+    intervalHours: r.interval_hours,
+    aiEnabled: r.ai_enabled === 1,
+    enabled: r.enabled === 1,
+    nextRunAt: r.next_run_at,
+    lastRunAt: r.last_run_at,
+    lastStatus: r.last_status,
+    lastError: r.last_error,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+export function listProjects(): ProjectRow[] {
+  return all<DbProject>("SELECT * FROM projects ORDER BY enabled DESC, id").map(toRow);
+}
+
+export function getProject(id: number): ProjectRow | null {
+  const r = get<DbProject>("SELECT * FROM projects WHERE id = ?", id);
+  return r ? toRow(r) : null;
+}
+
+/* ------------------------------------------------------------------ *
+ * 规则缓存：项目更新后 updatedAt 变化，自动重新编译
+ * ------------------------------------------------------------------ */
+
+const ruleCache = new Map<number, { at: string; rule: CompiledRule }>();
+
+export function ruleFor(p: ProjectRow): CompiledRule {
+  const hit = ruleCache.get(p.id);
+  if (hit && hit.at === p.updatedAt) return hit.rule;
+  const rule = compileRule(p);
+  ruleCache.set(p.id, { at: p.updatedAt, rule });
+  return rule;
+}
+
+export function effectiveQueries(p: Pick<ProjectInput, "searchQueries" | "keywords">): string[] {
+  return p.searchQueries.length ? p.searchQueries : queriesFromKeywords(p.keywords);
+}
+
+/* ------------------------------------------------------------------ *
+ * 校验与写入
+ * ------------------------------------------------------------------ */
+
+export function validateProjectInput(raw: Record<string, unknown>, prev?: ProjectRow): ProjectInput {
+  const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 40) : prev?.name ?? "";
+  if (!name) throw new Error("请填写项目名称");
+  const keywords = raw.keywords === undefined && prev ? prev.keywords : cleanWordList(raw.keywords, "主体词");
+  if (!keywords.length) throw new Error("至少填写一个主体词，例如景区名称");
+  const pick = (key: keyof ProjectInput, label: string, max?: number, maxLen?: number) =>
+    raw[key] === undefined && prev ? (prev[key] as string[]) : cleanWordList(raw[key], label, max, maxLen);
+  const known = new Set(listSources().map((s) => s.id));
+  const ids = (key: "sourceIds" | "excludedSourceIds") =>
+    raw[key] === undefined && prev ? prev[key] : (Array.isArray(raw[key]) ? (raw[key] as unknown[]) : []).map(String).filter((id) => known.has(id));
+  const hours = Number(raw.intervalHours ?? prev?.intervalHours ?? getCollectSettings().defaultIntervalHours);
+  return {
+    name,
+    description: typeof raw.description === "string" ? raw.description.trim().slice(0, 500) : prev?.description ?? "",
+    keywords,
+    mustWords: pick("mustWords", "限定词"),
+    excludeWords: pick("excludeWords", "排除词"),
+    searchQueries: pick("searchQueries", "搜索词", RULE_LIMITS.queries, RULE_LIMITS.queryLength),
+    sourceIds: [...new Set(ids("sourceIds"))],
+    excludedSourceIds: [...new Set(ids("excludedSourceIds"))],
+    intervalHours: Number.isFinite(hours) ? Math.min(Math.max(hours, 1), 168) : 5,
+    aiEnabled: raw.aiEnabled === undefined ? prev?.aiEnabled ?? true : Boolean(raw.aiEnabled),
+    enabled: raw.enabled === undefined ? prev?.enabled ?? true : Boolean(raw.enabled),
+  };
+}
+
+function bindInput(p: ProjectInput): (string | number)[] {
+  return [
+    p.name,
+    p.description,
+    JSON.stringify(p.keywords),
+    JSON.stringify(p.mustWords),
+    JSON.stringify(p.excludeWords),
+    JSON.stringify(p.searchQueries),
+    JSON.stringify(p.sourceIds),
+    JSON.stringify(p.excludedSourceIds),
+    p.intervalHours,
+    p.aiEnabled ? 1 : 0,
+    p.enabled ? 1 : 0,
+  ];
+}
+
+export function createProject(input: ProjectInput): ProjectRow {
+  const now = nowIso();
+  const r = run(
+    `INSERT INTO projects (name, description, keywords, must_words, exclude_words, search_queries, source_ids, excluded_source_ids,
+       interval_hours, ai_enabled, enabled, next_run_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ...bindInput(input),
+    // 新项目尽快跑第一轮
+    input.enabled ? now : null,
+    now,
+    now,
+  );
+  return getProject(r.lastInsertRowid)!;
+}
+
+export function updateProject(id: number, input: ProjectInput): ProjectRow {
+  const prev = getProject(id);
+  if (!prev) throw new Error("项目不存在");
+  let next = prev.nextRunAt;
+  if (!input.enabled) next = null;
+  else if (!prev.enabled || !next || input.intervalHours !== prev.intervalHours) {
+    const base = prev.lastRunAt ? Date.parse(prev.lastRunAt) : Date.now();
+    next = new Date(Math.max(Date.now(), base + input.intervalHours * 3_600_000)).toISOString();
+    if (!prev.lastRunAt) next = nowIso();
+  }
+  run(
+    `UPDATE projects SET name = ?, description = ?, keywords = ?, must_words = ?, exclude_words = ?, search_queries = ?, source_ids = ?,
+       excluded_source_ids = ?, interval_hours = ?, ai_enabled = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
+    ...bindInput(input),
+    next,
+    nowIso(),
+    id,
+  );
+  return getProject(id)!;
+}
+
+export function deleteProject(id: number): void {
+  run("DELETE FROM projects WHERE id = ?", id);
+  ruleCache.delete(id);
+}
+
+/** 关键词是否变了（变了要重新匹配库里已有内容）。 */
+export function rulesChanged(a: ProjectInput, b: ProjectInput): boolean {
+  const key = (p: ProjectInput) => JSON.stringify([p.keywords, p.mustWords, p.excludeWords, p.sourceIds, p.excludedSourceIds]);
+  return key(a) !== key(b);
+}
+
+/* ------------------------------------------------------------------ *
+ * 统计
+ * ------------------------------------------------------------------ */
+
+/** 有效情感标签：人工校正优先；判为不相关的单独计；还没分析的算 pending。 */
+export const LABEL_SQL = `CASE
+  WHEN COALESCE(m.manual_relevant, m.relevant, 1) = 0 THEN 'irrelevant'
+  WHEN COALESCE(m.manual_sentiment, m.sentiment) IS NULL THEN 'pending'
+  WHEN COALESCE(m.manual_sentiment, m.sentiment) >= 4 THEN 'positive'
+  WHEN COALESCE(m.manual_sentiment, m.sentiment) <= 2 THEN 'negative'
+  ELSE 'neutral' END`;
+
+/** 北京时间的日期（YYYY-MM-DD） */
+export const DAY_SQL = (col: string) => `date(${col}, '+8 hours')`;
+
+export function beijingDay(d: Date): string {
+  return new Date(d.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
+}
+
+export function lastDays(n: number, now = new Date()): string[] {
+  const out: string[] = [];
+  for (let i = n - 1; i >= 0; i -= 1) out.push(beijingDay(new Date(now.getTime() - i * 86_400_000)));
+  return out;
+}
+
+export function dailyBuckets(projectId: number | null, days: number, now = new Date()): DailyBucket[] {
+  const keys = lastDays(days, now);
+  const since = new Date(Date.parse(keys[0]! + "T00:00:00+08:00")).toISOString();
+  const rows = all<{ day: string; label: string; n: number }>(
+    `SELECT ${DAY_SQL("m.published_at")} AS day, ${LABEL_SQL} AS label, COUNT(*) AS n
+       FROM mentions m WHERE m.published_at >= ? ${projectId === null ? "" : "AND m.project_id = ?"}
+      GROUP BY day, label`,
+    ...(projectId === null ? [since] : [since, projectId]),
+  );
+  const map = new Map(keys.map((k) => [k, { day: k, positive: 0, neutral: 0, negative: 0, pending: 0 } as DailyBucket]));
+  for (const r of rows) {
+    const b = map.get(r.day);
+    if (!b || r.label === "irrelevant") continue;
+    if (r.label === "positive" || r.label === "neutral" || r.label === "negative" || r.label === "pending") b[r.label] += r.n;
+  }
+  return [...map.values()];
+}
+
+export function toProjectViews(rows: ProjectRow[], now = new Date()): ProjectView[] {
+  if (!rows.length) return [];
+  const dayAgo = new Date(now.getTime() - 86_400_000).toISOString();
+  const weekAgo = new Date(now.getTime() - 7 * 86_400_000).toISOString();
+  const agg = new Map(
+    all<{ project_id: number; total: number; last24h: number; unread: number; pending_ai: number }>(
+      `SELECT m.project_id,
+              SUM(CASE WHEN ${LABEL_SQL} != 'irrelevant' THEN 1 ELSE 0 END) AS total,
+              SUM(CASE WHEN m.matched_at >= ? AND ${LABEL_SQL} != 'irrelevant' THEN 1 ELSE 0 END) AS last24h,
+              SUM(CASE WHEN m.state = 'new' AND ${LABEL_SQL} != 'irrelevant' THEN 1 ELSE 0 END) AS unread,
+              SUM(CASE WHEN m.ai_status = 'pending' THEN 1 ELSE 0 END) AS pending_ai
+         FROM mentions m GROUP BY m.project_id`,
+      dayAgo,
+    ).map((r) => [r.project_id, r]),
+  );
+  const emptyWeek = () => ({ positive: 0, neutral: 0, negative: 0, pending: 0, highRisk: 0 });
+  const week = new Map<number, ProjectView["stats"]["week"]>();
+  for (const r of all<{ project_id: number; label: string; n: number; high: number }>(
+    `SELECT m.project_id, ${LABEL_SQL} AS label, COUNT(*) AS n, SUM(CASE WHEN m.risk = 'high' THEN 1 ELSE 0 END) AS high
+       FROM mentions m WHERE m.published_at >= ? GROUP BY m.project_id, label`,
+    weekAgo,
+  )) {
+    const w = week.get(r.project_id) ?? emptyWeek();
+    if (r.label === "positive" || r.label === "neutral" || r.label === "negative" || r.label === "pending") w[r.label] += r.n;
+    if (r.label !== "irrelevant") w.highRisk += r.high;
+    week.set(r.project_id, w);
+  }
+  const lastNegative = new Map<number, { id: number; title: string; publishedAt: string }>();
+  for (const r of all<{ project_id: number; id: number; title: string; published_at: string }>(
+    `SELECT m.project_id, m.id, i.title, m.published_at FROM mentions m JOIN items i ON i.id = m.item_id
+      WHERE m.published_at >= ? AND (${LABEL_SQL}) = 'negative' ORDER BY m.published_at DESC`,
+    weekAgo,
+  )) {
+    if (!lastNegative.has(r.project_id)) lastNegative.set(r.project_id, { id: r.id, title: r.title, publishedAt: r.published_at });
+  }
+  return rows.map((p) => {
+    const a = agg.get(p.id);
+    return {
+      ...p,
+      running: runningProjects.has(p.id),
+      effectiveQueries: effectiveQueries(p),
+      stats: {
+        total: a?.total ?? 0,
+        last24h: a?.last24h ?? 0,
+        unread: a?.unread ?? 0,
+        pendingAi: a?.pending_ai ?? 0,
+        week: week.get(p.id) ?? emptyWeek(),
+        lastNegative: lastNegative.get(p.id) ?? null,
+        daily: dailyBuckets(p.id, 14, now),
+      },
+    };
+  });
+}

@@ -1,0 +1,523 @@
+/**
+ * 读模型：舆情列表、详情、统计、总览、采集记录、导出。管理后台与开放接口共用。
+ */
+import { all, get, nowIso, parseJson, run, type Param } from "./db.ts";
+import { aiReady, getAiSettings } from "./settings.ts";
+import { LABEL_SQL, dailyBuckets, listProjects, toProjectViews } from "./collect/projects.ts";
+import { collectorLastSeen, listSources, sourceAvailability } from "./collect/sources.ts";
+import { isSchedulerOn } from "./collect/state.ts";
+import { toCsv } from "./lib/csv.ts";
+import {
+  PLATFORM_LABEL,
+  PUBLISHER_LABEL,
+  RISK_LABEL,
+  SENTIMENT_TEXT,
+  isPlatform,
+  sentimentLabel,
+  type MentionDetail,
+  type MentionFilter,
+  type MentionView,
+  type Metrics,
+  type OverviewResponse,
+  type Paged,
+  type Platform,
+  type ProjectStats,
+  type Publisher,
+  type Risk,
+  type RunTask,
+  type RunView,
+} from "../shared/types.ts";
+
+type MentionRow = {
+  id: number;
+  project_id: number;
+  item_id: number;
+  via: string;
+  query: string | null;
+  terms: string;
+  matched_at: string;
+  published_at: string;
+  ai_status: string;
+  relevant: number | null;
+  sentiment: number | null;
+  category: string | null;
+  risk: string | null;
+  publisher: string | null;
+  ai_summary: string | null;
+  ai_reason: string | null;
+  ai_model: string | null;
+  ai_at: string | null;
+  ai_error: string | null;
+  manual_sentiment: number | null;
+  manual_relevant: number | null;
+  state: string;
+  note: string | null;
+  updated_at: string;
+  title: string;
+  url: string;
+  item_summary: string;
+  author: string | null;
+  site_name: string | null;
+  item_platform: string;
+  source_id: string;
+  item_published_at: string | null;
+  first_seen_at: string;
+  image_url: string | null;
+  metrics: string;
+  content_status: string;
+  title_fp: string;
+  source_name: string | null;
+  project_name: string;
+};
+
+const SELECT_MENTION = `
+  SELECT m.*, i.title, i.url, i.summary AS item_summary, i.author, i.site_name, i.platform AS item_platform, i.source_id,
+         i.published_at AS item_published_at, i.first_seen_at, i.image_url, i.metrics, i.content_status, i.title_fp,
+         s.name AS source_name, p.name AS project_name
+    FROM mentions m
+    JOIN items i ON i.id = m.item_id
+    JOIN projects p ON p.id = m.project_id
+    LEFT JOIN sources s ON s.id = i.source_id`;
+
+function bool(v: number | null): boolean | null {
+  return v === null ? null : v === 1;
+}
+
+function toMentionView(r: MentionRow, dupCount = 0): MentionView {
+  const effScore = r.manual_sentiment ?? r.sentiment;
+  const effRelevant = r.manual_relevant ?? r.relevant;
+  return {
+    id: r.id,
+    projectId: r.project_id,
+    projectName: r.project_name,
+    matchedAt: r.matched_at,
+    updatedAt: r.updated_at,
+    via: (["search", "feed", "ingest", "rematch"].includes(r.via) ? r.via : "search") as MentionView["via"],
+    query: r.query,
+    terms: parseJson<string[]>(r.terms, []),
+    state: r.state === "read" ? "read" : "new",
+    ai: {
+      status: (["pending", "done", "failed", "skipped"].includes(r.ai_status) ? r.ai_status : "pending") as MentionView["ai"]["status"],
+      relevant: bool(r.relevant),
+      score: r.sentiment,
+      category: r.category,
+      risk: (r.risk as Risk | null) ?? null,
+      publisher: (r.publisher as Publisher | null) ?? null,
+      summary: r.ai_summary,
+      reason: r.ai_reason,
+      model: r.ai_model,
+      at: r.ai_at,
+      error: r.ai_error,
+    },
+    manual: { score: r.manual_sentiment, relevant: bool(r.manual_relevant), note: r.note },
+    effective: { score: effScore, label: effRelevant === 0 ? null : sentimentLabel(effScore), relevant: bool(effRelevant) },
+    dupCount,
+    item: {
+      id: r.item_id,
+      title: r.title,
+      url: r.url,
+      summary: r.item_summary,
+      author: r.author,
+      siteName: r.site_name,
+      platform: (isPlatform(r.item_platform) ? r.item_platform : "other") as Platform,
+      sourceId: r.source_id,
+      sourceName: r.source_name ?? r.source_id,
+      publishedAt: r.item_published_at,
+      firstSeenAt: r.first_seen_at,
+      imageUrl: r.image_url,
+      metrics: parseJson<Metrics>(r.metrics, {}),
+      contentStatus: r.content_status,
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * 列表
+ * ------------------------------------------------------------------ */
+
+export type ListScope = { projectId?: number | null; projectIds?: number[] | null; updatedSince?: string | null; fold?: boolean };
+
+function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, (c) => "\\" + c);
+}
+
+function buildWhere(filter: MentionFilter, scope: ListScope): { where: string; params: Param[] } {
+  const clauses: string[] = [];
+  const params: Param[] = [];
+  if (scope.projectId) {
+    clauses.push("m.project_id = ?");
+    params.push(scope.projectId);
+  }
+  if (scope.projectIds) {
+    if (!scope.projectIds.length) clauses.push("0");
+    else {
+      clauses.push(`m.project_id IN (${scope.projectIds.map(() => "?").join(",")})`);
+      params.push(...scope.projectIds);
+    }
+  }
+  if (scope.updatedSince) {
+    clauses.push("m.updated_at > ?");
+    params.push(scope.updatedSince);
+  }
+  const since = filter.since ?? (filter.days ? new Date(Date.now() - filter.days * 86_400_000).toISOString() : null);
+  if (since) {
+    clauses.push("m.published_at >= ?");
+    params.push(since);
+  }
+  if (filter.until) {
+    clauses.push("m.published_at < ?");
+    params.push(filter.until);
+  }
+  if (filter.label) {
+    clauses.push(`(${LABEL_SQL}) = ?`);
+    params.push(filter.label);
+  } else if (filter.relevance === "irrelevant") {
+    clauses.push(`(${LABEL_SQL}) = 'irrelevant'`);
+  } else if (filter.relevance !== "all") {
+    clauses.push(`(${LABEL_SQL}) != 'irrelevant'`);
+  }
+  if (filter.platform) {
+    clauses.push("m.platform = ?");
+    params.push(filter.platform);
+  }
+  if (filter.sourceId) {
+    clauses.push("i.source_id = ?");
+    params.push(filter.sourceId);
+  }
+  if (filter.risk) {
+    clauses.push("m.risk = ?");
+    params.push(filter.risk);
+  }
+  if (filter.state) {
+    clauses.push("m.state = ?");
+    params.push(filter.state);
+  }
+  if (filter.q?.trim()) {
+    const like = `%${escapeLike(filter.q.trim())}%`;
+    clauses.push("(i.title LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' OR m.ai_summary LIKE ? ESCAPE '\\' OR i.site_name LIKE ? ESCAPE '\\' OR i.author LIKE ? ESCAPE '\\')");
+    params.push(like, like, like, like, like);
+  }
+  if (scope.fold) {
+    // 转载折叠：同一项目里标题指纹相同的，只保留最早入库的一条
+    clauses.push(`(i.title_fp = '' OR m.id = (SELECT MIN(m2.id) FROM mentions m2 JOIN items i2 ON i2.id = m2.item_id
+                   WHERE m2.project_id = m.project_id AND i2.title_fp = i.title_fp))`);
+  }
+  return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", params };
+}
+
+function orderBy(filter: MentionFilter, scope: ListScope): string {
+  if (scope.updatedSince !== undefined && scope.updatedSince !== null) return "ORDER BY m.updated_at ASC, m.id ASC";
+  if (filter.sort === "matched") return "ORDER BY m.matched_at DESC, m.id DESC";
+  if (filter.sort === "score") return "ORDER BY COALESCE(m.manual_sentiment, m.sentiment, 9) ASC, m.published_at DESC, m.id DESC";
+  return "ORDER BY m.published_at DESC, m.id DESC";
+}
+
+function dupCounts(rows: MentionRow[]): Map<string, number> {
+  const fps = [...new Set(rows.map((r) => r.title_fp).filter(Boolean))];
+  const projects = [...new Set(rows.map((r) => r.project_id))];
+  const out = new Map<string, number>();
+  if (!fps.length) return out;
+  for (const r of all<{ project_id: number; title_fp: string; n: number }>(
+    `SELECT m.project_id, i.title_fp, COUNT(*) AS n FROM mentions m JOIN items i ON i.id = m.item_id
+      WHERE m.project_id IN (${projects.map(() => "?").join(",")}) AND i.title_fp IN (${fps.map(() => "?").join(",")})
+      GROUP BY m.project_id, i.title_fp`,
+    ...projects,
+    ...fps,
+  )) {
+    out.set(`${r.project_id}|${r.title_fp}`, r.n - 1);
+  }
+  return out;
+}
+
+export function listMentions(filter: MentionFilter, scope: ListScope, page = 1, pageSize = 30): Paged<MentionView> {
+  const size = Math.min(Math.max(Math.round(pageSize) || 30, 1), 200);
+  const p = Math.max(Math.round(page) || 1, 1);
+  const { where, params } = buildWhere(filter, scope);
+  const total = get<{ n: number }>(`SELECT COUNT(*) AS n FROM mentions m JOIN items i ON i.id = m.item_id ${where}`, ...params)?.n ?? 0;
+  const rows = all<MentionRow>(`${SELECT_MENTION} ${where} ${orderBy(filter, scope)} LIMIT ? OFFSET ?`, ...params, size, (p - 1) * size);
+  const dups = dupCounts(rows);
+  return { items: rows.map((r) => toMentionView(r, r.title_fp ? dups.get(`${r.project_id}|${r.title_fp}`) ?? 0 : 0)), total, page: p, pageSize: size };
+}
+
+export function getMention(id: number): MentionView | null {
+  const r = get<MentionRow>(`${SELECT_MENTION} WHERE m.id = ?`, id);
+  if (!r) return null;
+  return toMentionView(r, r.title_fp ? dupCounts([r]).get(`${r.project_id}|${r.title_fp}`) ?? 0 : 0);
+}
+
+export function getMentionDetail(id: number): MentionDetail | null {
+  const view = getMention(id);
+  if (!view) return null;
+  const content = get<{ content: string }>("SELECT content FROM items WHERE id = ?", view.item.id)?.content ?? "";
+  return { ...view, content };
+}
+
+/** 同一篇报道的其它转载（同项目、同标题指纹） */
+export function relatedMentions(id: number): MentionView[] {
+  const r = get<{ project_id: number; title_fp: string }>("SELECT m.project_id, i.title_fp FROM mentions m JOIN items i ON i.id = m.item_id WHERE m.id = ?", id);
+  if (!r || !r.title_fp) return [];
+  return all<MentionRow>(`${SELECT_MENTION} WHERE m.project_id = ? AND i.title_fp = ? AND m.id != ? ORDER BY m.published_at LIMIT 50`, r.project_id, r.title_fp, id).map((row) =>
+    toMentionView(row),
+  );
+}
+
+export type MentionPatch = { state?: "new" | "read"; manualScore?: number | null; manualRelevant?: boolean | null; note?: string | null };
+
+export function updateMention(id: number, patch: MentionPatch): MentionView | null {
+  const sets: string[] = [];
+  const params: Param[] = [];
+  if (patch.state === "new" || patch.state === "read") {
+    sets.push("state = ?");
+    params.push(patch.state);
+  }
+  if (patch.manualScore !== undefined) {
+    const v = patch.manualScore === null ? null : Math.round(Number(patch.manualScore));
+    if (v !== null && !(v >= 1 && v <= 5)) throw new Error("分数必须是 1–5");
+    sets.push("manual_sentiment = ?");
+    params.push(v);
+  }
+  if (patch.manualRelevant !== undefined) {
+    sets.push("manual_relevant = ?");
+    params.push(patch.manualRelevant === null ? null : patch.manualRelevant ? 1 : 0);
+  }
+  if (patch.note !== undefined) {
+    sets.push("note = ?");
+    params.push(patch.note ? String(patch.note).slice(0, 500) : null);
+  }
+  if (!sets.length) return getMention(id);
+  // 只改已读状态不算内容变化，不刷新 updated_at（开放接口按它做增量同步）
+  const contentChanged = patch.manualScore !== undefined || patch.manualRelevant !== undefined || patch.note !== undefined;
+  if (contentChanged) {
+    sets.push("updated_at = ?");
+    params.push(nowIso());
+  }
+  run(`UPDATE mentions SET ${sets.join(", ")} WHERE id = ?`, ...params, id);
+  return getMention(id);
+}
+
+export function markAllRead(projectId: number): number {
+  return run("UPDATE mentions SET state = 'read' WHERE project_id = ? AND state = 'new'", projectId).changes;
+}
+
+/* ------------------------------------------------------------------ *
+ * 统计
+ * ------------------------------------------------------------------ */
+
+export function projectStats(projectId: number | null, days: number, scope: { projectIds?: number[] | null } = {}): ProjectStats {
+  const d = Math.min(Math.max(Math.round(days) || 30, 1), 365);
+  const since = new Date(Date.now() - d * 86_400_000).toISOString();
+  const { where, params } = buildWhere({ since, relevance: "all" }, { projectId, projectIds: scope.projectIds ?? null });
+  const from = `FROM mentions m JOIN items i ON i.id = m.item_id ${where}`;
+  const labels = { positive: 0, neutral: 0, negative: 0, pending: 0 };
+  let irrelevant = 0;
+  for (const r of all<{ label: string; n: number }>(`SELECT ${LABEL_SQL} AS label, COUNT(*) AS n ${from} GROUP BY label`, ...params)) {
+    if (r.label === "irrelevant") irrelevant += r.n;
+    else if (r.label in labels) labels[r.label as keyof typeof labels] += r.n;
+  }
+  const relevant = labels.positive + labels.neutral + labels.negative + labels.pending;
+  const relevantWhere = `${from} AND (${LABEL_SQL}) != 'irrelevant'`;
+  const avg = get<{ v: number | null }>(`SELECT AVG(COALESCE(m.manual_sentiment, m.sentiment)) AS v ${relevantWhere}`, ...params)?.v ?? null;
+  const platforms = all<{ platform: string; count: number; negative: number }>(
+    `SELECT m.platform AS platform, COUNT(*) AS count, SUM(CASE WHEN (${LABEL_SQL}) = 'negative' THEN 1 ELSE 0 END) AS negative
+       ${relevantWhere} GROUP BY m.platform ORDER BY count DESC`,
+    ...params,
+  ).map((r) => ({ platform: (isPlatform(r.platform) ? r.platform : "other") as Platform, count: r.count, negative: r.negative }));
+  const sources = all<{ source_id: string; name: string | null; count: number; negative: number }>(
+    `SELECT i.source_id, (SELECT name FROM sources WHERE id = i.source_id) AS name, COUNT(*) AS count,
+            SUM(CASE WHEN (${LABEL_SQL}) = 'negative' THEN 1 ELSE 0 END) AS negative
+       ${relevantWhere} GROUP BY i.source_id ORDER BY count DESC LIMIT 12`,
+    ...params,
+  ).map((r) => ({ sourceId: r.source_id, sourceName: r.name ?? r.source_id, count: r.count, negative: r.negative }));
+  const categories = all<{ category: string; count: number; negative: number }>(
+    `SELECT COALESCE(m.category, '未分类') AS category, COUNT(*) AS count, SUM(CASE WHEN (${LABEL_SQL}) = 'negative' THEN 1 ELSE 0 END) AS negative
+       ${relevantWhere} GROUP BY COALESCE(m.category, '未分类') ORDER BY count DESC`,
+    ...params,
+  );
+  const risks = get<{ high: number | null; medium: number | null }>(
+    `SELECT SUM(CASE WHEN m.risk = 'high' THEN 1 ELSE 0 END) AS high, SUM(CASE WHEN m.risk = 'medium' THEN 1 ELSE 0 END) AS medium ${relevantWhere}`,
+    ...params,
+  );
+  return {
+    days: d,
+    total: relevant + irrelevant,
+    relevant,
+    irrelevant,
+    labels,
+    avgScore: avg === null ? null : Math.round(avg * 100) / 100,
+    daily: dailyBuckets(projectId, Math.min(d, 90)),
+    platforms,
+    sources,
+    categories,
+    risks: { high: risks?.high ?? 0, medium: risks?.medium ?? 0 },
+  };
+}
+
+export function overview(): OverviewResponse {
+  const projects = toProjectViews(listProjects());
+  const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
+  const t = get<{ last24h: number | null; negative24h: number | null; pending: number | null; unread: number | null }>(
+    `SELECT SUM(CASE WHEN m.matched_at >= ? AND (${LABEL_SQL}) != 'irrelevant' THEN 1 ELSE 0 END) AS last24h,
+            SUM(CASE WHEN m.matched_at >= ? AND (${LABEL_SQL}) = 'negative' THEN 1 ELSE 0 END) AS negative24h,
+            SUM(CASE WHEN m.ai_status = 'pending' THEN 1 ELSE 0 END) AS pending,
+            SUM(CASE WHEN m.state = 'new' AND (${LABEL_SQL}) != 'irrelevant' THEN 1 ELSE 0 END) AS unread
+       FROM mentions m`,
+    dayAgo,
+    dayAgo,
+  );
+  const ai = getAiSettings();
+  const failingSources = listSources()
+    .filter((s) => s.enabled)
+    .map((s) => ({ s, a: sourceAvailability(s) }))
+    .filter(({ s, a }) => s.lastStatus === "failed" || (!a.available && s.type !== "local"))
+    .map(({ s, a }) => ({ id: s.id, name: s.name, error: a.available ? s.lastError : a.reason }));
+  return {
+    totals: {
+      projects: projects.length,
+      enabled: projects.filter((p) => p.enabled).length,
+      last24h: t?.last24h ?? 0,
+      negative24h: t?.negative24h ?? 0,
+      pendingAi: t?.pending ?? 0,
+      unread: t?.unread ?? 0,
+    },
+    projects,
+    latestNegative: listMentions({ label: "negative", days: 7 }, { fold: true }, 1, 8).items,
+    health: {
+      aiReady: aiReady(ai),
+      aiModel: ai.model || null,
+      failingSources,
+      collector: { lastSeenAt: collectorLastSeen() },
+      scheduler: isSchedulerOn(),
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * 采集记录
+ * ------------------------------------------------------------------ */
+
+type RunRow = {
+  id: number;
+  kind: string;
+  project_id: number | null;
+  source_id: string | null;
+  trigger: string;
+  started_at: string;
+  finished_at: string | null;
+  status: string;
+  fetched: number;
+  inserted: number;
+  matched: number;
+  error: string | null;
+  detail: string;
+  project_name: string | null;
+  source_name: string | null;
+};
+
+export function listRuns(filter: { projectId?: number; sourceId?: string; status?: string }, page = 1, pageSize = 30): Paged<RunView> {
+  const clauses: string[] = [];
+  const params: Param[] = [];
+  if (filter.projectId) {
+    clauses.push("r.project_id = ?");
+    params.push(filter.projectId);
+  }
+  if (filter.sourceId) {
+    clauses.push("(r.source_id = ? OR r.detail LIKE ?)");
+    params.push(filter.sourceId, `%"sourceId":"${filter.sourceId.replace(/["%_\\]/g, "")}"%`);
+  }
+  if (filter.status) {
+    clauses.push("r.status = ?");
+    params.push(filter.status);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const size = Math.min(Math.max(pageSize, 1), 100);
+  const p = Math.max(page, 1);
+  const total = get<{ n: number }>(`SELECT COUNT(*) AS n FROM runs r ${where}`, ...params)?.n ?? 0;
+  const rows = all<RunRow>(
+    `SELECT r.*, p.name AS project_name, s.name AS source_name FROM runs r
+       LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN sources s ON s.id = r.source_id
+       ${where} ORDER BY r.id DESC LIMIT ? OFFSET ?`,
+    ...params,
+    size,
+    (p - 1) * size,
+  );
+  return {
+    items: rows.map((r) => ({
+      id: r.id,
+      kind: (r.kind === "feed" || r.kind === "ingest" ? r.kind : "project") as RunView["kind"],
+      projectId: r.project_id,
+      projectName: r.project_name,
+      sourceId: r.source_id,
+      sourceName: r.source_name,
+      trigger: r.trigger,
+      startedAt: r.started_at,
+      finishedAt: r.finished_at,
+      status: (["running", "ok", "partial", "failed"].includes(r.status) ? r.status : "failed") as RunView["status"],
+      fetched: r.fetched,
+      inserted: r.inserted,
+      matched: r.matched,
+      error: r.error,
+      tasks: parseJson<RunTask[]>(r.detail, []),
+    })),
+    total,
+    page: p,
+    pageSize: size,
+  };
+}
+
+/** 每个信息源被多少项目用到、近 7 天贡献了多少命中 */
+export function sourceUsage(): Map<string, { projectCount: number; mentions7d: number }> {
+  const out = new Map<string, { projectCount: number; mentions7d: number }>();
+  const projects = listProjects().filter((p) => p.enabled);
+  for (const s of listSources()) {
+    const projectCount = projects.filter((p) => (s.scope === "public" ? !p.excludedSourceIds.includes(s.id) : p.sourceIds.includes(s.id))).length;
+    out.set(s.id, { projectCount, mentions7d: 0 });
+  }
+  const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  for (const r of all<{ source_id: string; n: number }>(
+    "SELECT i.source_id, COUNT(*) AS n FROM mentions m JOIN items i ON i.id = m.item_id WHERE m.matched_at >= ? GROUP BY i.source_id",
+    weekAgo,
+  )) {
+    const e = out.get(r.source_id);
+    if (e) e.mentions7d = r.n;
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------ *
+ * 导出
+ * ------------------------------------------------------------------ */
+
+function beijing(iso: string | null): string {
+  if (!iso) return "";
+  return new Date(Date.parse(iso) + 8 * 3_600_000).toISOString().slice(0, 16).replace("T", " ");
+}
+
+export function exportMentionsCsv(filter: MentionFilter, scope: ListScope): string {
+  const rows: MentionView[] = [];
+  for (let page = 1; page <= 50; page += 1) {
+    const r = listMentions(filter, scope, page, 200);
+    rows.push(...r.items);
+    if (rows.length >= r.total || !r.items.length) break;
+  }
+  return toCsv(
+    ["项目", "标题", "链接", "平台", "来源", "作者", "发布时间", "情感", "分数", "类别", "风险", "发布主体", "AI 摘要", "研判理由", "命中词", "入库时间"],
+    rows.map((m) => [
+      m.projectName,
+      m.item.title,
+      m.item.url,
+      PLATFORM_LABEL[m.item.platform],
+      m.item.siteName || m.item.sourceName,
+      m.item.author,
+      beijing(m.item.publishedAt ?? m.item.firstSeenAt),
+      m.effective.relevant === false ? "不相关" : m.effective.label ? SENTIMENT_TEXT[m.effective.label] : "待研判",
+      m.effective.score,
+      m.ai.category,
+      m.ai.risk ? RISK_LABEL[m.ai.risk] : "",
+      m.ai.publisher ? PUBLISHER_LABEL[m.ai.publisher] : "",
+      m.ai.summary,
+      m.ai.reason,
+      m.terms.join("、"),
+      beijing(m.matchedAt),
+    ]),
+  );
+}

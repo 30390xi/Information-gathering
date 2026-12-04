@@ -1,0 +1,401 @@
+/**
+ * 前后端共用的类型与口径。界面、内部接口、开放接口都以这里为准。
+ */
+
+/* ------------------------------------------------------------------ *
+ * 平台与信息源
+ * ------------------------------------------------------------------ */
+
+export type Platform = "news" | "weibo" | "douyin" | "xhs" | "video" | "web" | "forum" | "other";
+
+export const PLATFORM_LABEL: Record<Platform, string> = {
+  news: "新闻",
+  weibo: "微博",
+  douyin: "抖音",
+  xhs: "小红书",
+  video: "视频",
+  web: "网页",
+  forum: "论坛",
+  other: "其他",
+};
+
+export const PLATFORMS = Object.keys(PLATFORM_LABEL) as Platform[];
+
+export function isPlatform(v: unknown): v is Platform {
+  return typeof v === "string" && v in PLATFORM_LABEL;
+}
+
+/**
+ * 信息源类型：
+ *  - 搜索型（mode=search）：拿项目的搜索词去搜，跟随项目的采集周期；
+ *  - 订阅型（mode=feed）：定时抓栏目页 / RSS / 接口的最新内容，再用项目关键词匹配。
+ */
+export type SourceType = "so360" | "deepseek" | "bili" | "weibo" | "local" | "api" | "rss" | "html" | "json";
+export type SourceMode = "search" | "feed";
+
+export const SOURCE_TYPES: Record<SourceType, { label: string; mode: SourceMode; description: string }> = {
+  so360: { label: "360 新闻搜索", mode: "search", description: "按搜索词搜 360 新闻，可限定媒体域名（site:）" },
+  deepseek: { label: "DeepSeek 联网搜索", mode: "search", description: "DeepSeek Search API，复用 AI 设置里的 DeepSeek 密钥，可限定域名" },
+  bili: { label: "B 站视频", mode: "search", description: "B 站视频关键词搜索，免登录" },
+  weibo: { label: "微博", mode: "search", description: "微博关键词搜索，需要在设置里粘贴微博登录 Cookie" },
+  local: { label: "本机采集器", mode: "search", description: "抖音、小红书等需要登录的平台，由本机浏览器采集后回传" },
+  api: { label: "自定义搜索接口", mode: "search", description: "站内搜索页或采购的数据接口，地址里用 {{query}} 代表搜索词" },
+  rss: { label: "RSS 订阅", mode: "feed", description: "定时抓取 RSS / Atom，用项目关键词匹配" },
+  html: { label: "网页栏目", mode: "feed", description: "定时抓取栏目列表页（CSS 选择器），用项目关键词匹配" },
+  json: { label: "JSON 列表接口", mode: "feed", description: "定时请求返回列表的接口，用项目关键词匹配" },
+};
+
+/** 界面上怎么称呼一个信息源：「接口推送」虽然类型是 local，但不是本机采集器。 */
+export function sourceKindText(s: { type: SourceType; config: Record<string, unknown>; intervalHours: number }): { type: string; mode: string } {
+  if (s.type === "local") return s.config.site === "push" ? { type: "接口推送", mode: "外部系统推送进来" } : { type: "本机采集器", mode: "采集器采集后回传" };
+  return { type: SOURCE_TYPES[s.type].label, mode: SOURCE_TYPES[s.type].mode === "search" ? "搜索型" : `订阅型，每 ${s.intervalHours} 小时` };
+}
+
+export function isSourceType(v: unknown): v is SourceType {
+  return typeof v === "string" && v in SOURCE_TYPES;
+}
+
+/** public = 对所有项目生效（项目可单独关闭）；project = 只对勾选了它的项目生效 */
+export type SourceScope = "public" | "project";
+
+export type SourceView = {
+  id: string;
+  name: string;
+  type: SourceType;
+  mode: SourceMode;
+  platform: Platform;
+  scope: SourceScope;
+  config: Record<string, unknown>;
+  builtin: boolean;
+  enabled: boolean;
+  fetchContent: boolean;
+  intervalHours: number;
+  available: boolean;
+  unavailableReason: string | null;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+  lastCount: number;
+  failStreak: number;
+  /** 用到这个源的项目数 */
+  projectCount: number;
+  /** 近 7 天经它入库并命中项目的条数 */
+  mentions7d: number;
+};
+
+export type SourceInput = {
+  id?: string;
+  name: string;
+  type: SourceType;
+  platform: Platform;
+  scope: SourceScope;
+  config: Record<string, unknown>;
+  enabled: boolean;
+  fetchContent: boolean;
+  intervalHours: number;
+};
+
+/* ------------------------------------------------------------------ *
+ * 情感与 AI 研判
+ * ------------------------------------------------------------------ */
+
+export type SentimentLabel = "positive" | "neutral" | "negative";
+
+export const SENTIMENT_TEXT: Record<SentimentLabel, string> = { positive: "好评", neutral: "中评", negative: "差评" };
+
+/** 1–5 分：4–5 好评，3 中评，1–2 差评 */
+export function sentimentLabel(score: number | null | undefined): SentimentLabel | null {
+  if (score === null || score === undefined || !Number.isFinite(score)) return null;
+  if (score >= 4) return "positive";
+  if (score <= 2) return "negative";
+  return "neutral";
+}
+
+export const SCORE_TEXT: Record<number, string> = {
+  5: "明显正面",
+  4: "偏正面",
+  3: "中性",
+  2: "偏负面",
+  1: "明显负面",
+};
+
+export const CATEGORIES = [
+  "宣传推广",
+  "新闻资讯",
+  "游客体验",
+  "攻略种草",
+  "票务价格",
+  "排队拥堵",
+  "服务质量",
+  "卫生环境",
+  "安全事故",
+  "交通出行",
+  "设施设备",
+  "管理秩序",
+  "虚假宣传",
+  "其他",
+] as const;
+export type Category = (typeof CATEGORIES)[number];
+
+export type Risk = "none" | "low" | "medium" | "high";
+export const RISK_LABEL: Record<Risk, string> = { none: "无风险", low: "低", medium: "中", high: "高" };
+
+export type Publisher = "official" | "media" | "self_media" | "user" | "marketing" | "unknown";
+export const PUBLISHER_LABEL: Record<Publisher, string> = {
+  official: "官方",
+  media: "媒体",
+  self_media: "自媒体",
+  user: "网友",
+  marketing: "营销号",
+  unknown: "未知",
+};
+
+export type AiStatus = "pending" | "done" | "failed" | "skipped";
+
+/* ------------------------------------------------------------------ *
+ * 项目
+ * ------------------------------------------------------------------ */
+
+export type ProjectInput = {
+  name: string;
+  /** 项目说明：景区全称、所在地、关注重点。AI 判断相关性与情感时会读 */
+  description: string;
+  /** 主体词：命中任一即可；一项里用 + 连接表示这些词要同时出现 */
+  keywords: string[];
+  /** 限定词（可选）：设置后还必须命中其中一项 */
+  mustWords: string[];
+  /** 排除词：命中任一项就不收录 */
+  excludeWords: string[];
+  /** 主动搜索用的搜索词；留空时由主体词生成 */
+  searchQueries: string[];
+  /** 勾选的专属源（scope = project） */
+  sourceIds: string[];
+  /** 在本项目关闭的公共源（scope = public） */
+  excludedSourceIds: string[];
+  intervalHours: number;
+  aiEnabled: boolean;
+  enabled: boolean;
+};
+
+export type DailyBucket = { day: string; positive: number; neutral: number; negative: number; pending: number };
+
+export type ProjectView = ProjectInput & {
+  id: number;
+  createdAt: string;
+  updatedAt: string;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+  running: boolean;
+  /** 实际生效的搜索词（searchQueries 为空时由主体词生成） */
+  effectiveQueries: string[];
+  stats: {
+    total: number;
+    last24h: number;
+    unread: number;
+    pendingAi: number;
+    /** 近 7 天各情感条数（只计相关的）；highRisk = 其中高风险条数 */
+    week: { positive: number; neutral: number; negative: number; pending: number; highRisk: number };
+    /** 最近一条差评（7 天内） */
+    lastNegative: { id: number; title: string; publishedAt: string } | null;
+    /** 近 14 天按天（旧 → 新） */
+    daily: DailyBucket[];
+  };
+};
+
+/* ------------------------------------------------------------------ *
+ * 舆情条目
+ * ------------------------------------------------------------------ */
+
+export type Metrics = { likes?: number; comments?: number; shares?: number; views?: number; collects?: number };
+
+export type MentionItem = {
+  id: number;
+  title: string;
+  url: string;
+  summary: string;
+  author: string | null;
+  siteName: string | null;
+  platform: Platform;
+  sourceId: string;
+  sourceName: string;
+  publishedAt: string | null;
+  firstSeenAt: string;
+  imageUrl: string | null;
+  metrics: Metrics;
+  contentStatus: string;
+};
+
+export type MentionView = {
+  id: number;
+  projectId: number;
+  projectName: string;
+  matchedAt: string;
+  updatedAt: string;
+  via: "search" | "feed" | "ingest" | "rematch";
+  query: string | null;
+  terms: string[];
+  state: "new" | "read";
+  ai: {
+    status: AiStatus;
+    relevant: boolean | null;
+    score: number | null;
+    category: string | null;
+    risk: Risk | null;
+    publisher: Publisher | null;
+    summary: string | null;
+    reason: string | null;
+    model: string | null;
+    at: string | null;
+    error: string | null;
+  };
+  manual: { score: number | null; relevant: boolean | null; note: string | null };
+  /** 人工校正优先，其次 AI 结论 */
+  effective: { score: number | null; label: SentimentLabel | null; relevant: boolean | null };
+  /** 同一项目里标题相同的其他报道（转载）条数 */
+  dupCount: number;
+  item: MentionItem;
+};
+
+export type MentionDetail = MentionView & { content: string };
+
+export type MentionFilter = {
+  days?: number;
+  since?: string;
+  until?: string;
+  label?: SentimentLabel | "pending";
+  platform?: Platform;
+  sourceId?: string;
+  risk?: Risk;
+  relevance?: "relevant" | "irrelevant" | "all";
+  state?: "new" | "read";
+  q?: string;
+  sort?: "published" | "matched" | "score";
+};
+
+export type Paged<T> = { items: T[]; total: number; page: number; pageSize: number };
+
+export type ProjectStats = {
+  days: number;
+  total: number;
+  relevant: number;
+  irrelevant: number;
+  labels: { positive: number; neutral: number; negative: number; pending: number };
+  avgScore: number | null;
+  daily: DailyBucket[];
+  platforms: { platform: Platform; count: number; negative: number }[];
+  sources: { sourceId: string; sourceName: string; count: number; negative: number }[];
+  categories: { category: string; count: number; negative: number }[];
+  risks: { high: number; medium: number };
+};
+
+export type OverviewResponse = {
+  totals: { projects: number; enabled: number; last24h: number; negative24h: number; pendingAi: number; unread: number };
+  projects: ProjectView[];
+  latestNegative: MentionView[];
+  health: {
+    aiReady: boolean;
+    aiModel: string | null;
+    failingSources: { id: string; name: string; error: string | null }[];
+    collector: { lastSeenAt: string | null };
+    scheduler: boolean;
+  };
+};
+
+/* ------------------------------------------------------------------ *
+ * 采集记录、设置、开放接口密钥
+ * ------------------------------------------------------------------ */
+
+export type RunTask = {
+  sourceId: string;
+  sourceName: string;
+  query: string | null;
+  status: "ok" | "failed" | "skipped";
+  fetched: number;
+  inserted: number;
+  matched: number;
+  error: string | null;
+  ms: number;
+};
+
+export type RunView = {
+  id: number;
+  kind: "project" | "feed" | "ingest";
+  projectId: number | null;
+  projectName: string | null;
+  sourceId: string | null;
+  sourceName: string | null;
+  trigger: string;
+  startedAt: string;
+  finishedAt: string | null;
+  status: "running" | "ok" | "partial" | "failed";
+  fetched: number;
+  inserted: number;
+  matched: number;
+  error: string | null;
+  tasks: RunTask[];
+};
+
+/**
+ * AI 预设。DeepSeek 不传 thinking 参数时默认开启思考模式（慢且贵），
+ * 舆情打分不需要思考，所以默认关闭；其它服务商按「自定义」填写。
+ */
+export const AI_PRESETS: Record<string, { label: string; baseUrl: string; model: string; extraBody: string; jsonMode: boolean; hint: string }> = {
+  deepseek: {
+    label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com",
+    model: "deepseek-flash",
+    extraBody: '{"thinking":{"type":"disabled"}}',
+    jsonMode: true,
+    hint: "模型可选 deepseek-flash（便宜、快）或 deepseek-v4-pro；同一个密钥还能用于「DeepSeek 联网搜索」信息源",
+  },
+  custom: {
+    label: "自定义（OpenAI 兼容）",
+    baseUrl: "",
+    model: "",
+    extraBody: "",
+    jsonMode: true,
+    hint: "填写服务商提供的 OpenAI 兼容地址（通常以 /v1 结尾）和模型名，例如通义千问、智谱、Kimi、豆包或本地 Ollama",
+  },
+};
+
+export type AiSettingsView = {
+  enabled: boolean;
+  preset: string;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+  jsonMode: boolean;
+  extraBody: string;
+  temperature: number;
+  timeoutSec: number;
+  batchSize: number;
+  dailyLimit: number;
+  usedToday: number;
+  ready: boolean;
+};
+
+export type CollectSettings = {
+  /** 新建项目的默认采集间隔（小时） */
+  defaultIntervalHours: number;
+  /** 每个搜索词每个源取多少条 */
+  resultsPerQuery: number;
+  /** 正文抓取失败时用 DeepSeek Fetch API 兜底 */
+  fetchFallback: boolean;
+  /** 舆情数据保留天数，0 = 永久 */
+  retentionDays: number;
+};
+
+export type ApiKeyView = {
+  id: number;
+  name: string;
+  prefix: string;
+  scopes: ("read" | "ingest")[];
+  projectIds: number[] | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+};

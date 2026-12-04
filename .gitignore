@@ -21,3 +21,4 @@ docs/fs-test.json
 shots/
 scripts/__pycache__/
 __pycache__/
+.env.collector

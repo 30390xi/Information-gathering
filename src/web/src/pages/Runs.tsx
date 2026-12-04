@@ -1,0 +1,176 @@
+import { Fragment, useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import type { Paged, RunView } from "../../../shared/types.ts";
+import { qs } from "../lib/api.ts";
+import { useApi } from "../lib/hooks.ts";
+import { fmtTime } from "../lib/format.ts";
+import { Empty, ErrorNote, Pager, Segmented, Spinner, cx } from "../ui.tsx";
+import { useProjects } from "../App.tsx";
+
+const STATUS_TEXT: Record<RunView["status"], string> = { running: "进行中", ok: "成功", partial: "部分失败", failed: "失败" };
+const STATUS_DOT: Record<RunView["status"], string> = { running: "bg-pos", ok: "bg-ok", partial: "bg-mid", failed: "bg-high" };
+const KIND_TEXT: Record<RunView["kind"], string> = { project: "项目采集", feed: "订阅抓取", ingest: "接口推送" };
+
+function duration(r: RunView): string {
+  if (!r.finishedAt) return "";
+  const s = Math.round((Date.parse(r.finishedAt) - Date.parse(r.startedAt)) / 1000);
+  return s >= 60 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${s} 秒`;
+}
+
+export function RunsPage() {
+  const { projects } = useProjects();
+  const [status, setStatus] = useState<"" | "failed" | "partial">("");
+  const [projectId, setProjectId] = useState<number | "">("");
+  const [page, setPage] = useState(1);
+  const [open, setOpen] = useState<Set<number>>(new Set());
+  const { data, error, reload, loading } = useApi<Paged<RunView>>(`/api/runs${qs({ status, projectId, page, pageSize: 30 })}`, { refreshMs: 15_000 });
+
+  return (
+    <div className="max-w-[1180px]">
+      <header className="mb-5">
+        <h1 className="text-[26px] font-bold">采集记录</h1>
+        <p className="mt-1.5 text-ink-2">每一轮采集搜了哪些源、抓到多少、新增多少、命中多少，失败的原因也记在这里。保留 90 天。</p>
+      </header>
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <Segmented
+          label="结果"
+          value={status}
+          options={[
+            { value: "", label: "全部" },
+            { value: "failed", label: "失败" },
+            { value: "partial", label: "部分失败" },
+          ]}
+          onChange={(v) => {
+            setStatus(v);
+            setPage(1);
+          }}
+        />
+        <select aria-label="项目" className="field !w-auto" value={projectId} onChange={(e) => (setProjectId(e.target.value ? Number(e.target.value) : ""), setPage(1))}>
+          <option value="">全部项目</option>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      {error && <ErrorNote message={error} onRetry={() => void reload()} />}
+      {!data && !error && <Spinner />}
+      {data && !data.items.length && <Empty title="还没有采集记录">新建项目后会立即采集一轮，之后按周期自动运行。</Empty>}
+      {data && data.items.length > 0 && (
+        <div className={cx("overflow-x-auto rounded-lg border border-line bg-panel", loading && "opacity-70")}>
+          <table className="w-full min-w-[820px] text-[14px]">
+            <thead className="bg-sunken text-left text-[13px] text-ink-2">
+              <tr>
+                <th className="w-8 px-2 py-2" />
+                <th className="px-3 py-2 font-medium">开始时间</th>
+                <th className="px-3 py-2 font-medium">类型</th>
+                <th className="px-3 py-2 font-medium">对象</th>
+                <th className="px-3 py-2 font-medium">结果</th>
+                <th className="px-3 py-2 text-right font-medium">抓到</th>
+                <th className="px-3 py-2 text-right font-medium">新增</th>
+                <th className="px-3 py-2 text-right font-medium">命中</th>
+                <th className="px-3 py-2 text-right font-medium">用时</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {data.items.map((r) => {
+                const expanded = open.has(r.id);
+                return (
+                  <Fragment key={r.id}>
+                    <tr className="hover:bg-sunken/60">
+                      <td className="px-2 py-2.5 align-top">
+                        {r.tasks.length > 0 && (
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            aria-label={expanded ? "收起明细" : "展开明细"}
+                            className="rounded p-0.5 text-ink-3 hover:text-ink"
+                            onClick={() => setOpen((s) => {
+                              const n = new Set(s);
+                              if (n.has(r.id)) n.delete(r.id);
+                              else n.add(r.id);
+                              return n;
+                            })}
+                          >
+                            {expanded ? <ChevronDown className="size-4" aria-hidden /> : <ChevronRight className="size-4" aria-hidden />}
+                          </button>
+                        )}
+                      </td>
+                      <td className="tnum px-3 py-2.5 align-top whitespace-nowrap">{fmtTime(r.startedAt)}</td>
+                      <td className="px-3 py-2.5 align-top text-[13px]">
+                        {KIND_TEXT[r.kind]}
+                        {r.trigger === "manual" && <span className="ml-1 text-ink-3">（手动）</span>}
+                      </td>
+                      <td className="px-3 py-2.5 align-top">
+                        {r.projectId ? (
+                          <a href={`#/p/${r.projectId}`} className="text-ink no-underline hover:underline">
+                            {r.projectName ?? `项目 ${r.projectId}`}
+                          </a>
+                        ) : (
+                          r.sourceName ?? r.sourceId
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 align-top">
+                        <span className="inline-flex items-center gap-1.5 text-[13px]">
+                          <span aria-hidden className={cx("inline-block size-2 rounded-full", STATUS_DOT[r.status])} />
+                          {STATUS_TEXT[r.status]}
+                        </span>
+                        {r.error && <div className="mt-0.5 line-clamp-2 max-w-[28em] text-[12px] text-ink-3">{r.error}</div>}
+                      </td>
+                      <td className="tnum px-3 py-2.5 text-right align-top">{r.fetched}</td>
+                      <td className="tnum px-3 py-2.5 text-right align-top">{r.inserted}</td>
+                      <td className="tnum px-3 py-2.5 text-right align-top">{r.matched}</td>
+                      <td className="tnum px-3 py-2.5 text-right align-top whitespace-nowrap text-ink-2">{duration(r)}</td>
+                    </tr>
+                    {expanded && (
+                      <tr className="bg-sunken/40">
+                        <td />
+                        <td colSpan={8} className="px-3 pt-1 pb-3">
+                          <table className="w-full text-[13px]">
+                            <thead className="text-left text-ink-3">
+                              <tr>
+                                <th className="py-1 pr-3 font-normal">信息源</th>
+                                <th className="py-1 pr-3 font-normal">搜索词</th>
+                                <th className="py-1 pr-3 font-normal">结果</th>
+                                <th className="py-1 pr-3 text-right font-normal">抓到</th>
+                                <th className="py-1 pr-3 text-right font-normal">新增</th>
+                                <th className="py-1 pr-3 text-right font-normal">命中</th>
+                                <th className="py-1 text-right font-normal">用时</th>
+                              </tr>
+                            </thead>
+                            <tbody className="tnum">
+                              {r.tasks.map((t, i) => (
+                                <tr key={i} className="border-t border-line">
+                                  <td className="py-1 pr-3">{t.sourceName}</td>
+                                  <td className="py-1 pr-3">{t.query ?? "–"}</td>
+                                  <td className="py-1 pr-3">
+                                    {t.status === "ok" ? "成功" : t.status === "skipped" ? "跳过" : "失败"}
+                                    {t.error && <span className="ml-2 text-ink-3">{t.error}</span>}
+                                  </td>
+                                  <td className="py-1 pr-3 text-right">{t.fetched}</td>
+                                  <td className="py-1 pr-3 text-right">{t.inserted}</td>
+                                  <td className="py-1 pr-3 text-right">{t.matched}</td>
+                                  <td className="py-1 text-right text-ink-3">{t.ms ? `${(t.ms / 1000).toFixed(1)} 秒` : ""}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {data && (
+        <div className="mt-3 flex justify-end">
+          <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+        </div>
+      )}
+    </div>
+  );
+}
