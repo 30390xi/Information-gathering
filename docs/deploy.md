@@ -2,6 +2,15 @@
 
 > 公网上线先阅读 [安全边界与管理入口隔离](security.md)。当前 Docker 默认只向宿主机回环地址发布端口；生产环境必须设置 `ADMIN_TOKEN`。
 
+> **本仓库（信息雷达）请从源码构建**：
+>
+> ```bash
+> git clone https://github.com/30390xi/Information-gathering.git && cd Information-gathering
+> cp .env.example .env && docker compose up -d --build
+> ```
+>
+> 下文提到的 `zichuanlan/freebie-radar` 是上游项目的镜像，**不包含信息雷达功能**，仅供参考；其余运维说明（环境变量、反代、备份）同样适用。
+
 ## Docker Compose 一键部署（推荐）
 
 本项目使用 `node:24-alpine` 单容器运行（成品镜像 ~340 MB），内置 Node.js 原生 `node:sqlite`（WAL 模式，自动增量迁移至 Schema v32），无需外接 PostgreSQL / Redis，且设置了 V8 堆与 SQLite 缓存限制，主服务容器实测常驻内存约 **80–100 MiB**。

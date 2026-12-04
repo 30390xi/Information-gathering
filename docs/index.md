@@ -2,24 +2,26 @@
 layout: home
 
 hero:
-  name: 资源雷达
-  text: 自托管的福利雷达站
-  tagline: 从全网采集福利、好价、拼车、开源项目与新闻，规则初筛 → AI 定级 → 分频道呈现 → 按兴趣推送，一条链路走完
+  name: 信息雷达
+  text: 自定义规则的信息监控
+  tagline: 你定义关心什么，它替你盯全网：规则实时匹配 + 定时主动搜索 → AI 相关性判定 → 即时 / 攒批 / 日报推送
   image:
     src: /ui-grid.png
-    alt: 资源雷达三列卡片视图
+    alt: 信息雷达界面
   actions:
     - theme: brand
+      text: 信息雷达
+      link: /radar
+    - theme: alt
       text: 开始部署
       link: /deploy
-    - theme: alt
-      text: 在线演示
-      link: https://radar.zichuanlan.top
     - theme: alt
       text: 交给 AI 部署
       link: /ai-deploy
 
 features:
+  - title: 自定义监控任务
+    details: 关键词、正则、来源、分类、时效等条件任意嵌套且/或/非；新内容实时匹配，另可定时到 Google/Bing 新闻、HN、GitHub、B 站等主动搜索；AI 按你的描述判定相关性，按任务即时/攒批/日报推送。
   - title: 8 个兴趣频道
     details: 真福利、全部白嫖、实物福利、网盘/网课、好价、开源、重要新闻、行业资讯。切换频道自动重置不兼容的筛选条件，URL 同步状态可直链分享。
   - title: 两层正交分类
@@ -31,7 +33,7 @@ features:
   - title: 公开站与个人隔离
     details: SITE_MODE 一键切换自部署与公开站。公开站支持 LINUX DO / GitHub 登录、邀请码、名额上限、个人隔离与个人 Bot / RSS。
   - title: 部署省心
-    details: 官方镜像已发布到 Docker Hub（一条 docker run 起站），也支持源码构建；内置 SQLite WAL（Schema v32），常驻内存约 80–100 MiB。
+    details: docker compose up -d --build 从源码构建一条命令起站；内置 SQLite WAL（Schema v32），常驻内存约 80–100 MiB。
   - title: 中英双语
     details: 界面文案全部走零依赖 i18n（中文即词典 key，非中文浏览器默认英文），顶栏/侧栏一键切换或 ?lang=en 直达。
   - title: 口径可外置

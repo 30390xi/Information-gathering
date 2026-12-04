@@ -2,10 +2,10 @@ import { defineConfig } from "vitepress";
 
 export default defineConfig({
   lang: "zh-CN",
-  title: "资源雷达",
-  description: "全网福利、黑五好价、拼车交易、开源项目与新闻资讯的多兴趣自托管聚合雷达站",
-  base: "/freebie-radar/",
-  head: [["link", { rel: "icon", href: "/freebie-radar/logo.svg" }]],
+  title: "信息雷达",
+  description: "自定义规则的自托管信息监控：规则匹配、主动搜索、AI 相关性判定与按需推送",
+  base: "/Information-gathering/",
+  head: [["link", { rel: "icon", href: "/Information-gathering/logo.svg" }]],
   lastUpdated: true,
   markdown: {
     languages: ["dotenv", "nginx"],
@@ -19,8 +19,7 @@ export default defineConfig({
       { text: "信息雷达", link: "/radar" },
       { text: "数据源", link: "/data-sources" },
       { text: "推送系统", link: "/push" },
-      { text: "在线演示", link: "https://radar.zichuanlan.top" },
-      { text: "GitHub", link: "https://github.com/ZiChuanLan/freebie-radar" },
+      { text: "GitHub", link: "https://github.com/30390xi/Information-gathering" },
     ],
     sidebar: [
       {
@@ -72,13 +71,13 @@ export default defineConfig({
         ],
       },
     ],
-    socialLinks: [{ icon: "github", link: "https://github.com/ZiChuanLan/freebie-radar" }],
+    socialLinks: [{ icon: "github", link: "https://github.com/30390xi/Information-gathering" }],
     outline: { label: "本页目录", level: [2, 3] },
     docFooter: { prev: "上一篇", next: "下一篇" },
     lastUpdated: { text: "最后更新" },
     search: { provider: "local" },
     editLink: {
-      pattern: "https://github.com/ZiChuanLan/freebie-radar/edit/main/docs/:path",
+      pattern: "https://github.com/30390xi/Information-gathering/edit/main/docs/:path",
       text: "在 GitHub 上编辑此页",
     },
     footer: {

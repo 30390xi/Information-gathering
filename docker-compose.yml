@@ -1,9 +1,9 @@
 services:
   radar:
     build: .
-    # 默认用 Docker Hub 官方镜像；改 .env 的 RADAR_IMAGE 可固定到 v1.1.0 或某个 git 短 SHA。
-    # 需要从源码构建时执行 docker compose up -d --build，构建产物同样打这个标签。
-    image: ${RADAR_IMAGE:-zichuanlan/freebie-radar:latest}
+    # 从本仓库源码构建：docker compose up -d --build，构建产物打这个本地标签。
+    # 注意：上游 zichuanlan/freebie-radar 镜像不含信息雷达功能，不要用 docker compose pull。
+    image: ${RADAR_IMAGE:-information-gathering:local}
     restart: unless-stopped
     mem_limit: 256m
     ports:
