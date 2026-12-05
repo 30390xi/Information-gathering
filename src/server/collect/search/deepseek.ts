@@ -97,7 +97,7 @@ export async function searchDeepseek(
   opts: SearchOptions,
   fetchImpl: typeof fetch = fetch,
 ): Promise<RawItem[]> {
-  if (!apiKey) throw new Error("未配置 DeepSeek 密钥（在「设置 → AI 模型」选择 DeepSeek 并填写密钥）");
+  if (!apiKey) throw new Error("未配置 DeepSeek 密钥（在「系统设置 → AI 模型」选择 DeepSeek 并填写密钥）");
   const out: RawItem[] = [];
   const seen = new Set<string>();
   for (const q of buildDeepseekQueries(opts.query, cfg)) {

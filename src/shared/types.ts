@@ -256,6 +256,10 @@ export type MentionView = {
   effective: { score: number | null; label: SentimentLabel | null; relevant: boolean | null };
   /** 同一项目里标题相同的其他报道（转载）条数 */
   dupCount: number;
+  /** 哪一轮采集带来的（规则补录等没有） */
+  runId: number | null;
+  /** 被人工删除的时间（回收站里的条目才有） */
+  deletedAt: string | null;
   item: MentionItem;
 };
 
@@ -270,10 +274,35 @@ export type MentionFilter = {
   sourceId?: string;
   risk?: Risk;
   relevance?: "relevant" | "irrelevant" | "all";
-  state?: "new" | "read";
+  /** deleted = 回收站 */
+  state?: "new" | "read" | "deleted";
   q?: string;
   sort?: "published" | "matched" | "score";
+  runId?: number;
+  aiStatus?: AiStatus;
 };
+
+/** 内容库：所有采集到的原始内容（包括没有命中任何项目的） */
+export type ItemView = MentionItem & {
+  runId: number | null;
+  /** 命中了哪些项目（不含已删除的命中） */
+  projects: { id: number; name: string }[];
+};
+
+export type ItemFilter = {
+  q?: string;
+  sourceId?: string;
+  platform?: Platform;
+  days?: number;
+  /** yes = 至少命中一个项目；none = 没有命中任何项目 */
+  matched?: "yes" | "none";
+  projectId?: number;
+  runId?: number;
+  contentStatus?: string;
+};
+
+export type MentionBatchAction = "read" | "unread" | "irrelevant" | "restoreAi" | "score" | "reanalyze" | "delete" | "restore";
+export type ItemBatchAction = "delete" | "rematch" | "fetchContent";
 
 export type Paged<T> = { items: T[]; total: number; page: number; pageSize: number };
 
@@ -336,6 +365,9 @@ export type RunView = {
   matched: number;
   error: string | null;
   tasks: RunTask[];
+  /** 还能按批次查看命中的舆情 / 新入库的内容（升级到批次记录之前的采集为 false） */
+  hasResults: boolean;
+  hasItems: boolean;
 };
 
 /**

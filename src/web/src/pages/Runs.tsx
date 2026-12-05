@@ -17,20 +17,24 @@ function duration(r: RunView): string {
   return s >= 60 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${s} 秒`;
 }
 
-export function RunsPage() {
+/** fixedProjectId：嵌在项目页「采集记录」标签里时只看这个项目 */
+export function RunsPage({ projectId: fixedProjectId }: { projectId?: number } = {}) {
   const { projects } = useProjects();
   const [status, setStatus] = useState<"" | "failed" | "partial">("");
   const [projectId, setProjectId] = useState<number | "">("");
   const [page, setPage] = useState(1);
   const [open, setOpen] = useState<Set<number>>(new Set());
-  const { data, error, reload, loading } = useApi<Paged<RunView>>(`/api/runs${qs({ status, projectId, page, pageSize: 30 })}`, { refreshMs: 15_000 });
+  const { data, error, reload, loading } = useApi<Paged<RunView>>(`/api/runs${qs({ status, projectId: fixedProjectId ?? projectId, page, pageSize: 30 })}`, { refreshMs: 15_000 });
+  const resultsHref = (r: RunView) => (fixedProjectId ? `#/p/${fixedProjectId}/results?runId=${r.id}` : `#/results?runId=${r.id}`);
 
   return (
-    <div className="max-w-[1180px]">
-      <header className="mb-5">
-        <h1 className="text-[26px] font-bold">采集记录</h1>
-        <p className="mt-1.5 text-ink-2">每一轮采集搜了哪些源、抓到多少、新增多少、命中多少，失败的原因也记在这里。保留 90 天。</p>
-      </header>
+    <div className="max-w-[1240px]">
+      {!fixedProjectId && (
+        <header className="mb-5">
+          <h1 className="text-[26px] font-bold">采集记录</h1>
+          <p className="mt-1.5 text-ink-2">每一轮采集搜了哪些源、抓到多少、新增多少、命中多少，失败的原因也记在这里。点「查看结果」看这一轮命中的舆情。保留 90 天。</p>
+        </header>
+      )}
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Segmented
           label="结果"
@@ -45,14 +49,16 @@ export function RunsPage() {
             setPage(1);
           }}
         />
-        <select aria-label="项目" className="field !w-auto" value={projectId} onChange={(e) => (setProjectId(e.target.value ? Number(e.target.value) : ""), setPage(1))}>
-          <option value="">全部项目</option>
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+        {!fixedProjectId && (
+          <select aria-label="项目" className="field !w-auto" value={projectId} onChange={(e) => (setProjectId(e.target.value ? Number(e.target.value) : ""), setPage(1))}>
+            <option value="">全部项目</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
       {error && <ErrorNote message={error} onRetry={() => void reload()} />}
       {!data && !error && <Spinner />}
@@ -71,6 +77,7 @@ export function RunsPage() {
                 <th className="px-3 py-2 text-right font-medium">新增</th>
                 <th className="px-3 py-2 text-right font-medium">命中</th>
                 <th className="px-3 py-2 text-right font-medium">用时</th>
+                <th className="px-3 py-2 font-medium">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -122,11 +129,23 @@ export function RunsPage() {
                       <td className="tnum px-3 py-2.5 text-right align-top">{r.inserted}</td>
                       <td className="tnum px-3 py-2.5 text-right align-top">{r.matched}</td>
                       <td className="tnum px-3 py-2.5 text-right align-top whitespace-nowrap text-ink-2">{duration(r)}</td>
+                      <td className="px-3 py-2.5 align-top text-[13px] whitespace-nowrap">
+                        {r.hasResults && (
+                          <a href={resultsHref(r)} className="mr-2 text-ink-2 underline-offset-2 hover:text-ink hover:underline">
+                            查看结果
+                          </a>
+                        )}
+                        {r.hasItems && (
+                          <a href={`#/items?runId=${r.id}`} className="text-ink-2 underline-offset-2 hover:text-ink hover:underline">
+                            新增内容
+                          </a>
+                        )}
+                      </td>
                     </tr>
                     {expanded && (
                       <tr className="bg-sunken/40">
                         <td />
-                        <td colSpan={8} className="px-3 pt-1 pb-3">
+                        <td colSpan={9} className="px-3 pt-1 pb-3">
                           <table className="w-full text-[13px]">
                             <thead className="text-left text-ink-3">
                               <tr>

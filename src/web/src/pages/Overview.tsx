@@ -166,8 +166,8 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: "ne
 
 function Notices({ data }: { data: OverviewResponse }) {
   const notes: { text: string; href: string; action: string }[] = [];
-  if (!data.health.aiReady) notes.push({ text: "AI 还没配置，舆情只采集不研判。填好 DeepSeek 密钥后会自动补上情感分。", href: "#/settings", action: "去配置 AI" });
-  if (!data.health.scheduler) notes.push({ text: "定时采集没有开启（ENABLE_SCHEDULER=false），只能手动点「立即采集」。", href: "#/settings", action: "查看设置" });
+  if (!data.health.aiReady) notes.push({ text: "AI 还没配置，舆情只采集不研判。填好 DeepSeek 密钥后会自动补上情感分。", href: "#/settings/ai", action: "去配置 AI" });
+  if (!data.health.scheduler) notes.push({ text: "定时采集没有开启（ENABLE_SCHEDULER=false），只能手动点「立即采集」。", href: "#/settings/collect", action: "查看设置" });
   if (!notes.length) return null;
   return (
     <div className="mb-6 space-y-2">
@@ -190,9 +190,9 @@ function Health({ data }: { data: OverviewResponse }) {
   return (
     <Panel title="运行状态">
       <dl className="space-y-2.5 text-[13px]">
-        <Row label="AI 研判" ok={h.aiReady} value={h.aiReady ? h.aiModel ?? "已就绪" : "未配置"} href="#/settings" />
+        <Row label="AI 研判" ok={h.aiReady} value={h.aiReady ? h.aiModel ?? "已就绪" : "未配置"} href="#/settings/ai" />
         <Row label="定时采集" ok={h.scheduler} value={h.scheduler ? "运行中" : "未开启"} />
-        <Row label="本机采集器" ok={Boolean(collectorOk)} value={h.collector.lastSeenAt ? `${fmtAgo(h.collector.lastSeenAt)}连接` : "未连接（抖音、小红书需要它）"} href="#/settings" />
+        <Row label="本机采集器" ok={Boolean(collectorOk)} value={h.collector.lastSeenAt ? `${fmtAgo(h.collector.lastSeenAt)}连接` : "未连接（抖音、小红书需要它）"} href="#/settings/collector" />
       </dl>
       {h.failingSources.length > 0 && (
         <div className="mt-4 border-t border-line pt-3">
@@ -243,7 +243,7 @@ function FirstRun({ ai }: { ai: boolean }) {
         <li>
           <strong>配置 AI</strong>：{ai ? "已配置，研判会自动进行。" : "在设置里选择 DeepSeek 并填写密钥，AI 才会给每条内容打 1–5 分。"}
           {!ai && (
-            <a href="#/settings" className="ml-1 inline-flex items-center gap-0.5 text-ink underline-offset-2 hover:underline">
+            <a href="#/settings/ai" className="ml-1 inline-flex items-center gap-0.5 text-ink underline-offset-2 hover:underline">
               去设置 <ExternalLink className="size-3" aria-hidden />
             </a>
           )}

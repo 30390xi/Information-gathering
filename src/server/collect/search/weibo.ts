@@ -78,7 +78,7 @@ function engagement(it: RawItem): number {
 type SearchResponse = { ok?: number; statuses?: Status[]; total_number?: number; msg?: string };
 
 export async function searchWeibo(http: HttpClient, cookie: string, opts: SearchOptions): Promise<RawItem[]> {
-  if (!cookie) throw new Error("未配置微博 Cookie（在「设置 → 平台账号」粘贴 weibo.com 登录后的 Cookie）");
+  if (!cookie) throw new Error("未配置微博 Cookie（在「系统设置 → 平台账号」粘贴 weibo.com 登录后的 Cookie）");
   const res = await http.json<SearchResponse>(`https://weibo.com/ajax/statuses/search?q=${encodeURIComponent(opts.query)}&page=1`, {
     headers: {
       cookie,

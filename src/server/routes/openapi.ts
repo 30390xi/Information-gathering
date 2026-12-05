@@ -32,6 +32,7 @@ export function openApiSpec(): Record<string, unknown> {
       terms: { type: "array", items: { type: "string" } },
       metrics: { type: "object", properties: { likes: { type: "integer" }, comments: { type: "integer" }, shares: { type: "integer" }, views: { type: "integer" } } },
       dupCount: { type: "integer", description: "同项目内同标题转载数" },
+      deleted: { type: "boolean", description: "已在后台删除（只会出现在 updated_since 增量同步结果里，调用方应删除本地记录）" },
     },
   };
   const listParams = [
@@ -43,7 +44,7 @@ export function openApiSpec(): Record<string, unknown> {
     { name: "risk", in: "query", schema: { type: "string", enum: ["none", "low", "medium", "high"] } },
     { name: "relevance", in: "query", schema: { type: "string", enum: ["relevant", "irrelevant", "all"], default: "relevant" } },
     { name: "q", in: "query", schema: { type: "string" }, description: "标题、摘要、来源模糊搜索" },
-    { name: "updated_since", in: "query", schema: { type: "string", format: "date-time" }, description: "增量同步：返回 updatedAt 晚于此时间的记录，按 updatedAt 升序" },
+    { name: "updated_since", in: "query", schema: { type: "string", format: "date-time" }, description: "增量同步：返回 updatedAt 晚于此时间的记录（含不相关、已删除的，用 relevant / deleted 判断），按 updatedAt 升序" },
     { name: "page", in: "query", schema: { type: "integer", default: 1 } },
     { name: "page_size", in: "query", schema: { type: "integer", default: 50, maximum: 200 } },
   ];

@@ -236,7 +236,7 @@ export function SourceEditor({ id }: { id: string | null }) {
                     <Field label="只要最近几天的内容" hint="0 表示不限">
                       <input type="number" min={0} max={30} className="field" value={Number(cfg.days ?? 3)} onChange={(e) => setCfg({ days: Number(e.target.value) })} />
                     </Field>
-                    <Field label="单独的密钥（可选）" hint="留空则用「设置 → AI 模型」里的 DeepSeek 密钥">
+                    <Field label="单独的密钥（可选）" hint="留空则用「系统设置 → AI 模型」里的 DeepSeek 密钥">
                       <input className="field" type="password" value={String(cfg.apiKey ?? "")} onChange={(e) => setCfg({ apiKey: e.target.value })} placeholder="sk-..." autoComplete="off" />
                     </Field>
                     <label className="flex items-center gap-3">
@@ -364,9 +364,9 @@ export function SourceEditor({ id }: { id: string | null }) {
             </Panel>
           )}
 
-          {draft.type === "weibo" && <BuiltinNote text="微博需要登录状态才能搜索。在「设置 → 平台账号」粘贴 weibo.com 登录后的 Cookie。Cookie 失效后这里会显示原因。" href="#/settings" action="去粘贴 Cookie" />}
+          {draft.type === "weibo" && <BuiltinNote text="微博需要登录状态才能搜索。在「系统设置 → 平台账号」粘贴 weibo.com 登录后的 Cookie。Cookie 失效后这里会显示原因。" href="#/settings/accounts" action="去粘贴 Cookie" />}
           {draft.type === "bili" && <BuiltinNote text="B 站视频搜索免登录，按发布时间取最新的视频。" />}
-          {draft.type === "local" && <BuiltinNote text={draft.config.site === "push" ? "外部系统或采购的数据服务通过开放接口 POST /open/v1/ingest 推送的内容都记在这个源下。" : "抖音、小红书需要登录且有反爬，由放在公司电脑上的本机采集器用浏览器采集后回传。"} href={draft.config.site === "push" ? "#/api" : "#/settings"} action={draft.config.site === "push" ? "查看开放接口" : "查看本机采集器说明"} />}
+          {draft.type === "local" && <BuiltinNote text={draft.config.site === "push" ? "外部系统或采购的数据服务通过开放接口 POST /open/v1/ingest 推送的内容都记在这个源下。" : "抖音、小红书需要登录且有反爬，由放在公司电脑上的本机采集器用浏览器采集后回传。"} href={draft.config.site === "push" ? "#/api" : "#/settings/collector"} action={draft.config.site === "push" ? "查看开放接口" : "查看本机采集器说明"} />}
 
           {error && <ErrorNote message={error} />}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">

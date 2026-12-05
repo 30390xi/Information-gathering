@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, LoaderCircle, Pencil, Play, Search } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Download, LoaderCircle, Play, Search } from "lucide-react";
 import type { MentionView, Paged, ProjectStats, ProjectView, SentimentLabel, SourceView } from "../../../shared/types.ts";
 import { PLATFORM_LABEL, PLATFORMS } from "../../../shared/types.ts";
 import { api, qs } from "../lib/api.ts";
 import { useApi, useDebounced } from "../lib/hooks.ts";
 import { fmtAgo, fmtNum, fmtTime } from "../lib/format.ts";
-import { navigate, replaceQuery } from "../lib/router.ts";
+import { replaceQuery, useQueryNavigation, type ProjectTab } from "../lib/router.ts";
 import { BarList, ShareBar, Waveform } from "../charts.tsx";
 import { MentionDrawer, MentionRow } from "../components/Mentions.tsx";
-import { Button, Empty, ErrorNote, Pager, Panel, Segmented, Spinner, StatusMark, Toggle, projectStatus, useToast, type Tone } from "../ui.tsx";
+import { Button, Empty, ErrorNote, Pager, Panel, Segmented, Spinner, StatusMark, Toggle, cx, projectStatus, useToast, type Tone } from "../ui.tsx";
+import { ResultsManager } from "./Results.tsx";
+import { RunsPage } from "./Runs.tsx";
 import { useProjects } from "../App.tsx";
 
 const RANGES = [
@@ -42,10 +44,101 @@ function readFilters(q: URLSearchParams): Filters {
   };
 }
 
-export function ProjectPage({ id, query }: { id: number; query: URLSearchParams }) {
-  const { reload: reloadProjects } = useProjects();
-  const toast = useToast();
+const TABS: { key: ProjectTab | "edit"; label: string; path: (id: number) => string }[] = [
+  { key: "board", label: "舆情看板", path: (id) => `/p/${id}` },
+  { key: "results", label: "采集结果", path: (id) => `/p/${id}/results` },
+  { key: "runs", label: "采集记录", path: (id) => `/p/${id}/runs` },
+  { key: "edit", label: "项目设置", path: (id) => `/p/${id}/edit` },
+];
+
+/** 项目后台：头部信息 + 标签页（舆情看板 / 采集结果 / 采集记录 / 项目设置） */
+export function ProjectPage({ id, tab, query }: { id: number; tab: ProjectTab; query: URLSearchParams }) {
   const project = useApi<ProjectView>(`/api/projects/${id}`, { refreshMs: 30_000 });
+  // 采集中：每 4 秒刷新一次项目状态
+  const running = project.data?.running ?? false;
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => void project.reload(), 4_000);
+    return () => clearInterval(t);
+  }, [running]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!project.data) return project.error ? <ErrorNote message={project.error} onRetry={() => void project.reload()} /> : <Spinner />;
+  const p = project.data;
+  return (
+    <div className="max-w-[1360px]">
+      <ProjectHeader project={p} tab={tab} onChanged={() => void project.reload()} />
+      {tab === "board" && <ProjectBoard p={p} query={query} />}
+      {tab === "results" && <ResultsManager projectId={id} query={query} />}
+      {tab === "runs" && <RunsPage projectId={id} />}
+    </div>
+  );
+}
+
+/** 项目页头部：名称、状态、关键词、采集情况、立即采集，以及标签页导航。项目设置页也用它。 */
+export function ProjectHeader({ project: p, tab, onChanged }: { project: ProjectView; tab: ProjectTab | "edit"; onChanged: () => void }) {
+  const toast = useToast();
+  const { reload: reloadProjects } = useProjects();
+  const runNow = async () => {
+    try {
+      await api.post(`/api/projects/${p.id}/run`);
+      toast("开始采集，完成后列表会自动刷新");
+      onChanged();
+      void reloadProjects();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+  return (
+    <>
+      <header className="mb-4 flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-[26px] leading-tight font-bold">{p.name}</h1>
+            <StatusMark status={projectStatus(p)} />
+          </div>
+          <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-ink-2">
+            <span className="text-ink-3">关键词</span>
+            {p.keywords.map((k) => (
+              <span key={k} className="rounded bg-sign-wash px-1.5 py-0.5 text-ink">
+                {k}
+              </span>
+            ))}
+            {p.excludeWords.length > 0 && <span className="ml-1 text-ink-3">排除 {p.excludeWords.join("、")}</span>}
+          </p>
+          <p className="mt-1.5 text-[13px] text-ink-3">
+            每 {p.intervalHours} 小时采集一次
+            {p.lastRunAt ? `，上次 ${fmtAgo(p.lastRunAt)}` : "，还没采集过"}
+            {p.nextRunAt && p.enabled && !p.running ? `，下次 ${fmtTime(p.nextRunAt)}` : ""}
+            {!p.enabled && "，已停用"}
+            {p.lastStatus === "failed" && p.lastError && <span className="text-high">（上次失败：{p.lastError}）</span>}
+            {p.lastStatus === "partial" && p.lastError && <span className="text-ink-2">（部分源失败：{p.lastError}）</span>}
+          </p>
+        </div>
+        <Button variant="primary" busy={p.running} icon={<Play className="size-4" aria-hidden />} onClick={() => void runNow()}>
+          {p.running ? "采集中" : "立即采集"}
+        </Button>
+      </header>
+      <nav aria-label="项目页面" className="mb-5 flex gap-1 overflow-x-auto border-b border-line">
+        {TABS.map((t) => {
+          const on = t.key === tab;
+          return (
+            <a
+              key={t.key}
+              href={`#${t.path(p.id)}`}
+              aria-current={on ? "page" : undefined}
+              className={cx("-mb-px border-b-2 px-3.5 py-2 text-[14px] whitespace-nowrap no-underline transition-colors", on ? "border-btn font-semibold text-ink" : "border-transparent text-ink-2 hover:text-ink")}
+            >
+              {t.label}
+            </a>
+          );
+        })}
+      </nav>
+    </>
+  );
+}
+
+/** 舆情看板：时间范围、口碑波形、情感占比、分布、舆情列表 */
+function ProjectBoard({ p, query }: { p: ProjectView; query: URLSearchParams }) {
+  const id = p.id;
   const [days, setDays] = useState<number>(() => (RANGES.some((r) => r.value === Number(query.get("days"))) ? Number(query.get("days")) : 30));
   const [filters, setFilters] = useState<Filters>(() => readFilters(query));
   const [page, setPage] = useState(1);
@@ -74,28 +167,19 @@ export function ProjectPage({ id, query }: { id: number; query: URLSearchParams 
     replaceQuery({ days: days === 30 ? null : days, label: filters.label, platform: filters.platform, risk: filters.risk, source: filters.source, state: filters.state, q, sort: filters.sort === "published" ? null : filters.sort, fold: filters.fold ? null : "0" });
   }, [days, filters, q]);
 
-  // 停留在本项目时点了带筛选的链接（例如「最新差评」）：重新读取地址里的筛选条件。
-  // 自己写回地址用的是 replaceState，不会触发这里。
-  const queryKey = query.toString();
-  const firstQuery = useRef(true);
-  useEffect(() => {
-    if (firstQuery.current) {
-      firstQuery.current = false;
-      return;
-    }
-    setFilters(readFilters(query));
-    const d = Number(query.get("days"));
+  // 停留在本项目时点了带筛选的链接（例如「最新差评」）：重新读取地址里的筛选条件
+  useQueryNavigation(query, (q2) => {
+    setFilters(readFilters(q2));
+    const d = Number(q2.get("days"));
     setDays(RANGES.some((r) => r.value === d) ? d : 30);
     setPage(1);
-  }, [queryKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  });
 
-  // 采集中：每 4 秒刷新一次，结束后刷新统计与列表
-  const running = project.data?.running ?? false;
+  // 采集结束后刷新统计与列表
+  const running = p.running;
   useEffect(() => {
     if (!running) return;
-    const t = setInterval(() => void project.reload(), 4_000);
     return () => {
-      clearInterval(t);
       void stats.reload();
       void list.reload();
     };
@@ -111,62 +195,12 @@ export function ProjectPage({ id, query }: { id: number; query: URLSearchParams 
     list.setData({ ...list.data, items: list.data.items.map((m) => (m.id === v.id ? v : m)) });
   };
 
-  const runNow = async () => {
-    try {
-      await api.post(`/api/projects/${id}/run`);
-      toast("开始采集，完成后列表会自动刷新");
-      await project.reload();
-      void reloadProjects();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : String(err), "error");
-    }
-  };
-
   const sourceName = useMemo(() => new Map((sources.data ?? []).map((s) => [s.id, s.name])), [sources.data]);
 
-  if (!project.data) return project.error ? <ErrorNote message={project.error} onRetry={() => void project.reload()} /> : <Spinner />;
-  const p = project.data;
   const s = stats.data;
 
   return (
-    <div className="max-w-[1360px]">
-      <header className="mb-5 flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-[26px] leading-tight font-bold">{p.name}</h1>
-            <StatusMark status={projectStatus(p)} />
-          </div>
-          <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-ink-2">
-            <span className="text-ink-3">关键词</span>
-            {p.keywords.map((k) => (
-              <span key={k} className="rounded bg-sign-wash px-1.5 py-0.5 text-ink">
-                {k}
-              </span>
-            ))}
-            {p.excludeWords.length > 0 && <span className="ml-1 text-ink-3">排除 {p.excludeWords.join("、")}</span>}
-          </p>
-          <p className="mt-1.5 text-[13px] text-ink-3">
-            每 {p.intervalHours} 小时采集一次
-            {p.lastRunAt ? `，上次 ${fmtAgo(p.lastRunAt)}` : "，还没采集过"}
-            {p.nextRunAt && p.enabled && !p.running ? `，下次 ${fmtTime(p.nextRunAt)}` : ""}
-            {!p.enabled && "，已停用"}
-            {p.lastStatus === "failed" && p.lastError && <span className="text-high">（上次失败：{p.lastError}）</span>}
-            {p.lastStatus === "partial" && p.lastError && <span className="text-ink-2">（部分源失败：{p.lastError}）</span>}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <a href={`/api/projects/${id}/export.csv${qs({ days, label: filters.label && filters.label !== "irrelevant" ? filters.label : undefined, platform: filters.platform, risk: filters.risk, source: filters.source, q })}`} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-panel px-3.5 text-sm font-medium text-ink no-underline hover:border-ink-3">
-            <Download className="size-4" aria-hidden />
-            导出表格
-          </a>
-          <Button icon={<Pencil className="size-4" aria-hidden />} onClick={() => navigate(`/p/${id}/edit`)}>
-            编辑项目
-          </Button>
-          <Button variant="primary" busy={p.running} icon={<Play className="size-4" aria-hidden />} onClick={() => void runNow()}>
-            {p.running ? "采集中" : "立即采集"}
-          </Button>
-        </div>
-      </header>
+    <div>
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Segmented
@@ -180,6 +214,13 @@ export function ProjectPage({ id, query }: { id: number; query: URLSearchParams 
         />
         <span className="text-[13px] text-ink-3">按发布时间统计，下面的图表和列表都按这个范围</span>
         {stats.loading && s && <LoaderCircle className="size-4 animate-spin text-ink-3" aria-label="刷新中" />}
+        <a
+          href={`/api/projects/${id}/export.csv${qs({ days, label: filters.label && filters.label !== "irrelevant" ? filters.label : undefined, platform: filters.platform, risk: filters.risk, source: filters.source, q })}`}
+          className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-panel px-3 text-[13px] font-medium text-ink no-underline hover:border-ink-3"
+        >
+          <Download className="size-3.5" aria-hidden />
+          导出表格
+        </a>
       </div>
 
       {s ? (

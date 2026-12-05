@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { CircleCheck, PlugZap } from "lucide-react";
 import type { AiSettingsView, CollectSettings } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
+import type { SettingsSection } from "../lib/router.ts";
 import { useApi } from "../lib/hooks.ts";
 import { fmtAgo, fmtNum } from "../lib/format.ts";
 import { Button, ErrorNote, Field, Panel, Spinner, Toggle, useToast } from "../ui.tsx";
@@ -14,34 +15,29 @@ type SettingsResponse = {
   presets: Record<string, { label: string; baseUrl: string; model: string; extraBody: string; jsonMode: boolean; hint: string }>;
 };
 
-export function SettingsPage() {
+const SECTION_TITLE: Record<SettingsSection, { title: string; hint: string }> = {
+  ai: { title: "AI 模型", hint: "研判用的大模型。默认 DeepSeek，也可以接任意 OpenAI 兼容的服务。" },
+  collect: { title: "采集与保留", hint: "新项目的默认采集间隔、每次取多少条、正文兜底和数据保留时间。" },
+  accounts: { title: "平台账号", hint: "需要登录才能搜索的平台（目前是微博）。" },
+  collector: { title: "本机采集器", hint: "抖音、小红书由放在公司电脑上的采集器采集后回传。" },
+};
+
+/** 设置按左侧菜单分成几页，每页只显示一个分区；改完立即生效，重启不丢。 */
+export function SettingsPage({ section }: { section: SettingsSection }) {
   const { data, error, reload } = useApi<SettingsResponse>("/api/settings");
   const system = useApi<{ collectorLastSeen: string | null; aiBlockReason: string | null; pendingAi: number; pendingContent: number; scheduler: boolean }>("/api/system", { refreshMs: 20_000 });
   if (!data) return error ? <ErrorNote message={error} onRetry={() => void reload()} /> : <Spinner />;
+  const meta = SECTION_TITLE[section];
   return (
     <div className="max-w-[920px]">
       <header className="mb-5">
-        <h1 className="text-[26px] font-bold">设置</h1>
-        <p className="mt-1.5 text-ink-2">这里的设置保存在数据库里，改完立即生效，重启不丢。</p>
+        <h1 className="text-[26px] font-bold">{meta.title}</h1>
+        <p className="mt-1.5 text-ink-2">{meta.hint}设置保存在数据库里，改完立即生效。</p>
       </header>
-      <nav aria-label="设置分区" className="mb-5 flex flex-wrap gap-x-4 gap-y-1 text-[14px]">
-        {[
-          ["ai", "AI 模型"],
-          ["collect", "采集与保留"],
-          ["accounts", "平台账号"],
-          ["collector", "本机采集器"],
-        ].map(([id, label]) => (
-          <a key={id} href={`#/settings`} onClick={(e) => (e.preventDefault(), document.getElementById(id!)?.scrollIntoView({ behavior: "smooth" }))} className="text-ink-2 underline-offset-4 hover:text-ink hover:underline">
-            {label}
-          </a>
-        ))}
-      </nav>
-      <div className="space-y-6">
-        <AiSection initial={data.ai} presets={data.presets} blockReason={system.data?.aiBlockReason ?? null} pending={system.data?.pendingAi ?? 0} onSaved={() => void reload()} />
-        <CollectSection initial={data.collect} hasDeepseek={data.ai.hasApiKey && /deepseek\.com/.test(data.ai.baseUrl)} />
-        <AccountsSection initial={data.cookies} />
-        <CollectorSection lastSeen={system.data?.collectorLastSeen ?? null} />
-      </div>
+      {section === "ai" && <AiSection initial={data.ai} presets={data.presets} blockReason={system.data?.aiBlockReason ?? null} pending={system.data?.pendingAi ?? 0} onSaved={() => void reload()} />}
+      {section === "collect" && <CollectSection initial={data.collect} hasDeepseek={data.ai.hasApiKey && /deepseek\.com/.test(data.ai.baseUrl)} />}
+      {section === "accounts" && <AccountsSection initial={data.cookies} />}
+      {section === "collector" && <CollectorSection lastSeen={system.data?.collectorLastSeen ?? null} />}
     </div>
   );
 }
@@ -94,7 +90,7 @@ function AiSection({ initial, presets, blockReason, pending, onSaved }: { initia
 
   return (
     <section id="ai" className="scroll-mt-20">
-      <Panel title="AI 模型" actions={<span className="text-[13px] text-ink-3">今天已研判 <span className="tnum">{fmtNum(initial.usedToday)}</span> 条</span>}>
+      <Panel title="模型连接" actions={<span className="text-[13px] text-ink-3">今天已研判 <span className="tnum">{fmtNum(initial.usedToday)}</span> 条</span>}>
         <div className="space-y-4">
           {blockReason && pending > 0 && (
             <ErrorNote message={`${blockReason}。现在有 ${pending} 条舆情在等待研判，配置好后会自动处理。`} />
@@ -186,7 +182,7 @@ function CollectSection({ initial, hasDeepseek }: { initial: CollectSettings; ha
   };
   return (
     <section id="collect" className="scroll-mt-20">
-      <Panel title="采集与保留">
+      <Panel title="采集参数">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="新项目默认采集间隔（小时）">
             <input type="number" min={1} max={168} className="field" value={form.defaultIntervalHours} onChange={(e) => set("defaultIntervalHours", Number(e.target.value))} />
@@ -235,7 +231,7 @@ function AccountsSection({ initial }: { initial: CookieStatus }) {
   const w = status.weibo;
   return (
     <section id="accounts" className="scroll-mt-20">
-      <Panel title="平台账号">
+      <Panel title="微博">
         <p className="mb-3 text-[14px] text-ink-2">
           微博搜索需要登录状态。建议用一个专门的小号：浏览器登录 weibo.com，按 F12 打开开发者工具，在「网络」里任选一个 weibo.com 的请求，复制请求头里 Cookie 的整段值粘贴到下面。Cookie 一般几周到几个月会失效，失效后信息源页会提示。
         </p>
@@ -271,7 +267,7 @@ function CollectorSection({ lastSeen }: { lastSeen: string | null }) {
   const origin = window.location.origin;
   return (
     <section id="collector" className="scroll-mt-20">
-      <Panel title="本机采集器（抖音、小红书）">
+      <Panel title="安装与运行">
         <p className="mb-3 text-[14px] text-ink-2">
           抖音、小红书要登录且反爬严格，服务器直接请求拿不到数据。本机采集器运行在一台常开的电脑上，用真实的浏览器（Chrome）登录后按项目搜索词搜索，再把结果推送回来。它低频运行（默认每 5 小时一轮），模拟正常浏览。
         </p>

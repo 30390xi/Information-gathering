@@ -95,7 +95,8 @@
       "manualScore": null,
       "terms": ["九寨沟"],
       "metrics": {},
-      "dupCount": 2
+      "dupCount": 2,
+      "deleted": false
     }
   ],
   "total": 1,
@@ -143,7 +144,9 @@
 2. 记下拿到的最大 `updatedAt`；
 3. 之后每隔几分钟到一小时调用一次 `GET /mentions?updated_since=<上次的最大 updatedAt>&page_size=200`，按 `id` 更新本地记录（新增或覆盖）。
 
-AI 研判完成、人工校正分数或备注时，记录的 `updatedAt` 都会更新；只改已读状态不会。
+AI 研判完成、人工校正分数或备注、在后台删除或恢复时，记录的 `updatedAt` 都会更新；只改已读状态不会。
+
+带 `updated_since` 时默认返回**所有**变化，包括被判为不相关（`relevant: false`）和被删除（`deleted: true`）的记录，方便调用方把本地记录同步删掉；如果只想要相关的，显式加 `relevance=relevant`。
 
 ## 推送
 

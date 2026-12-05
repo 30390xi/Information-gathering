@@ -148,6 +148,14 @@ const MIGRATIONS: string[] = [
     revoked_at   TEXT
   );
   `,
+  /* v2：记录内容和命中来自哪一轮采集（run_id），舆情支持软删除（deleted_at）。
+     软删除让删掉的条目再次被采集到时不会重新冒出来，也让开放接口的增量同步能告诉调用方「这条删了」。 */ `
+  ALTER TABLE items ADD COLUMN run_id INTEGER;
+  ALTER TABLE mentions ADD COLUMN run_id INTEGER;
+  ALTER TABLE mentions ADD COLUMN deleted_at TEXT;
+  CREATE INDEX IF NOT EXISTS idx_items_run ON items(run_id);
+  CREATE INDEX IF NOT EXISTS idx_mentions_run ON mentions(run_id);
+  `,
 ];
 
 export function dbPath(): string {

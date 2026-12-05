@@ -28,6 +28,7 @@ export type ItemRow = {
   title_fp: string;
   metrics: string;
   image_url: string | null;
+  run_id: number | null;
 };
 
 /** 不需要再抓详情页的平台（内容就在搜索结果里） */
@@ -54,7 +55,8 @@ function cleanMetrics(m: Metrics | undefined): Metrics {
 
 export type UpsertResult = { id: number; isNew: boolean; item: ItemRow };
 
-export function upsertItem(raw: RawItem, source: { id: string; platform: Platform }): UpsertResult | null {
+/** runId：首次入库时记下是哪一轮采集带来的（「采集记录 → 查看结果」用）。 */
+export function upsertItem(raw: RawItem, source: { id: string; platform: Platform }, runId: number | null = null): UpsertResult | null {
   // 存原始链接（小红书等平台的链接要带 xsec_token 才能打开），去重用归一化后的链接
   const url = raw.url.trim().replace(/#.*$/, "");
   if (!/^https?:\/\//i.test(url) || !/^https?:\/\//i.test(normalizeUrl(url))) return null;
@@ -92,11 +94,11 @@ export function upsertItem(raw: RawItem, source: { id: string; platform: Platfor
   const contentStatus = content.length >= MIN_CONTENT ? "ok" : NO_FETCH_PLATFORMS.has(platform) ? "skipped" : "none";
   const r = run(
     `INSERT INTO items (url, url_key, title, summary, content, content_status, author, site_name, platform, source_id, published_at,
-       first_seen_at, last_seen_at, title_fp, metrics, image_url, raw)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       first_seen_at, last_seen_at, title_fp, metrics, image_url, raw, run_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     url, key, title, summary, contentStatus === "ok" ? content : "", contentStatus, cleanText(raw.author ?? "", 80) || null,
     cleanText(raw.siteName ?? "", 60) || null, platform, source.id, publishedAt, now, now, titleFingerprint(title),
-    JSON.stringify(metrics), sanitizeImageUrl(raw.imageUrl), JSON.stringify(raw.raw ?? {}).slice(0, 4000),
+    JSON.stringify(metrics), sanitizeImageUrl(raw.imageUrl), JSON.stringify(raw.raw ?? {}).slice(0, 4000), runId,
   );
   return { id: r.lastInsertRowid, isNew: true, item: get<ItemRow>("SELECT * FROM items WHERE id = ?", r.lastInsertRowid)! };
 }
@@ -106,16 +108,19 @@ export function queueContentFetch(item: ItemRow): void {
   if (item.content_status === "none") run("UPDATE items SET content_status = 'pending' WHERE id = ? AND content_status = 'none'", item.id);
 }
 
-export type MentionInfo = { via: "search" | "feed" | "ingest" | "rematch"; query: string | null; terms: string[] };
+export type MentionInfo = { via: "search" | "feed" | "ingest" | "rematch"; query: string | null; terms: string[]; runId?: number | null };
 
-/** 写入项目命中；已存在返回 null。AI 关闭的项目直接标记为 skipped。 */
+/**
+ * 写入项目命中；已存在返回 null。AI 关闭的项目直接标记为 skipped。
+ * 被人工删除（软删除）的命中行仍在表里，INSERT OR IGNORE 不会把它重新加回来。
+ */
 export function createMention(project: { id: number; aiEnabled: boolean }, item: ItemRow, info: MentionInfo): number | null {
   const now = nowIso();
   const r = run(
-    `INSERT OR IGNORE INTO mentions (project_id, item_id, via, query, terms, matched_at, published_at, platform, ai_status, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO mentions (project_id, item_id, via, query, terms, matched_at, published_at, platform, ai_status, updated_at, run_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     project.id, item.id, info.via, info.query, JSON.stringify(info.terms.slice(0, 10)), now, item.published_at ?? item.first_seen_at,
-    item.platform, project.aiEnabled ? "pending" : "skipped", now,
+    item.platform, project.aiEnabled ? "pending" : "skipped", now, info.runId ?? null,
   );
   return r.changes ? r.lastInsertRowid : null;
 }

@@ -212,7 +212,7 @@ export function dailyBuckets(projectId: number | null, days: number, now = new D
   const since = new Date(Date.parse(keys[0]! + "T00:00:00+08:00")).toISOString();
   const rows = all<{ day: string; label: string; n: number }>(
     `SELECT ${DAY_SQL("m.published_at")} AS day, ${LABEL_SQL} AS label, COUNT(*) AS n
-       FROM mentions m WHERE m.published_at >= ? ${projectId === null ? "" : "AND m.project_id = ?"}
+       FROM mentions m WHERE m.published_at >= ? AND m.deleted_at IS NULL ${projectId === null ? "" : "AND m.project_id = ?"}
       GROUP BY day, label`,
     ...(projectId === null ? [since] : [since, projectId]),
   );
@@ -236,7 +236,7 @@ export function toProjectViews(rows: ProjectRow[], now = new Date()): ProjectVie
               SUM(CASE WHEN m.matched_at >= ? AND ${LABEL_SQL} != 'irrelevant' THEN 1 ELSE 0 END) AS last24h,
               SUM(CASE WHEN m.state = 'new' AND ${LABEL_SQL} != 'irrelevant' THEN 1 ELSE 0 END) AS unread,
               SUM(CASE WHEN m.ai_status = 'pending' THEN 1 ELSE 0 END) AS pending_ai
-         FROM mentions m GROUP BY m.project_id`,
+         FROM mentions m WHERE m.deleted_at IS NULL GROUP BY m.project_id`,
       dayAgo,
     ).map((r) => [r.project_id, r]),
   );
@@ -244,7 +244,7 @@ export function toProjectViews(rows: ProjectRow[], now = new Date()): ProjectVie
   const week = new Map<number, ProjectView["stats"]["week"]>();
   for (const r of all<{ project_id: number; label: string; n: number; high: number }>(
     `SELECT m.project_id, ${LABEL_SQL} AS label, COUNT(*) AS n, SUM(CASE WHEN m.risk = 'high' THEN 1 ELSE 0 END) AS high
-       FROM mentions m WHERE m.published_at >= ? GROUP BY m.project_id, label`,
+       FROM mentions m WHERE m.published_at >= ? AND m.deleted_at IS NULL GROUP BY m.project_id, label`,
     weekAgo,
   )) {
     const w = week.get(r.project_id) ?? emptyWeek();
@@ -255,7 +255,7 @@ export function toProjectViews(rows: ProjectRow[], now = new Date()): ProjectVie
   const lastNegative = new Map<number, { id: number; title: string; publishedAt: string }>();
   for (const r of all<{ project_id: number; id: number; title: string; published_at: string }>(
     `SELECT m.project_id, m.id, i.title, m.published_at FROM mentions m JOIN items i ON i.id = m.item_id
-      WHERE m.published_at >= ? AND (${LABEL_SQL}) = 'negative' ORDER BY m.published_at DESC`,
+      WHERE m.published_at >= ? AND m.deleted_at IS NULL AND (${LABEL_SQL}) = 'negative' ORDER BY m.published_at DESC`,
     weekAgo,
   )) {
     if (!lastNegative.has(r.project_id)) lastNegative.set(r.project_id, { id: r.id, title: r.title, publishedAt: r.published_at });

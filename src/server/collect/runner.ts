@@ -31,6 +31,11 @@ export function setRunnerHooks(h: Hooks): void {
   hooks = h;
 }
 
+/** 后台手动操作（重新匹配、补抓正文）之后也要唤醒这两个队列 */
+export function kickWorkers(): void {
+  hooks.afterRun();
+}
+
 /* ------------------------------------------------------------------ *
  * 采集记录
  * ------------------------------------------------------------------ */
@@ -53,7 +58,8 @@ function finishRun(id: number, r: { status: string; fetched: number; inserted: n
  * 入库 + 匹配
  * ------------------------------------------------------------------ */
 
-export type ProcessContext = { via: MentionInfo["via"]; query: string | null; originProjectId: number | null };
+/** runId：这批内容属于哪一轮采集（规则补录、正文补抓后的重新匹配没有 runId） */
+export type ProcessContext = { via: MentionInfo["via"]; query: string | null; originProjectId: number | null; runId?: number | null };
 export type ProcessResult = { inserted: number; matched: number };
 
 /** 用到这个源的项目；发起本次采集的项目即使已停用也算（停用只是不再自动采集，手动采集仍要收录）。 */
@@ -62,7 +68,7 @@ function projectsFor(source: SourceRow, projects: ProjectRow[], originProjectId:
 }
 
 function mentionCount(itemId: number): number {
-  return get<{ n: number }>("SELECT COUNT(*) AS n FROM mentions WHERE item_id = ?", itemId)?.n ?? 0;
+  return get<{ n: number }>("SELECT COUNT(*) AS n FROM mentions WHERE item_id = ? AND deleted_at IS NULL", itemId)?.n ?? 0;
 }
 
 export function processItems(items: RawItem[], source: SourceRow, ctx: ProcessContext): ProcessResult {
@@ -71,7 +77,7 @@ export function processItems(items: RawItem[], source: SourceRow, ctx: ProcessCo
   let matched = 0;
   tx(() => {
     for (const raw of items) {
-      const up = upsertItem(raw, source);
+      const up = upsertItem(raw, source, ctx.runId ?? null);
       if (!up) continue;
       if (up.isNew) inserted += 1;
       const texts = new DocTexts({ title: up.item.title, summary: up.item.summary, content: up.item.content });
@@ -79,7 +85,7 @@ export function processItems(items: RawItem[], source: SourceRow, ctx: ProcessCo
         const trusted = ctx.originProjectId === p.id ? ctx.query : null;
         const res = matchRule(ruleFor(p), texts, trusted);
         if (!res) continue;
-        const id = createMention(p, up.item, { via: ctx.via, query: ctx.originProjectId === p.id ? ctx.query : null, terms: res.terms });
+        const id = createMention(p, up.item, { via: ctx.via, query: ctx.originProjectId === p.id ? ctx.query : null, terms: res.terms, runId: ctx.runId ?? null });
         if (id) matched += 1;
       }
       if (source.fetchContent && mentionCount(up.id) > 0) queueContentFetch(up.item);
@@ -187,7 +193,7 @@ export async function runProject(projectId: number, trigger: "schedule" | "manua
           const t0 = Date.now();
           try {
             const items = await executeSearch(source, query, limit, log);
-            const r = processItems(items, source, { via: "search", query, originProjectId: project.id });
+            const r = processItems(items, source, { via: "search", query, originProjectId: project.id, runId });
             tasks.push({ sourceId: source.id, sourceName: source.name, query, status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, error: null, ms: Date.now() - t0 });
             ok += 1;
             fetched += items.length;
@@ -257,7 +263,7 @@ export async function runFeed(sourceId: string, trigger: "schedule" | "manual" =
     const cfg = source.config as unknown as ListConfig;
     const items = await fetchFeed(throttled(hostKeyOf(cfg.url, source.id), 3_000, baseHttp()), source.type as "rss" | "html" | "json", cfg, FEED_LIMIT);
     if (source.fetchContent) await fillNewContents(items);
-    const r = processItems(items, source, { via: "feed", query: null, originProjectId: null });
+    const r = processItems(items, source, { via: "feed", query: null, originProjectId: null, runId });
     const task: RunTask = { sourceId, sourceName: source.name, query: null, status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, error: null, ms: Date.now() - t0 };
     finishRun(runId, { status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, error: null, tasks: [task] });
     recordSourceResult(sourceId, "ok", null, items.length);
@@ -291,7 +297,7 @@ export function ingestItems(input: IngestInput): ProcessResult & { runId: number
   const project = input.projectId ? getProject(input.projectId) : null;
   if (input.projectId && !project) throw new Error(`项目 ${input.projectId} 不存在`);
   const runId = startRun("ingest", { projectId: project?.id ?? null, sourceId: source.id, trigger: "ingest" });
-  const r = processItems(input.items, source, { via: "ingest", query: input.query, originProjectId: project?.id ?? null });
+  const r = processItems(input.items, source, { via: "ingest", query: input.query, originProjectId: project?.id ?? null, runId });
   const task: RunTask = { sourceId: source.id, sourceName: source.name, query: input.query, status: "ok", fetched: input.items.length, inserted: r.inserted, matched: r.matched, error: null, ms: 0 };
   finishRun(runId, { status: "ok", fetched: input.items.length, inserted: r.inserted, matched: r.matched, error: null, tasks: [task] });
   recordSourceResult(source.id, "ok", null, input.items.length);

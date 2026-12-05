@@ -255,7 +255,7 @@ export async function drainAiQueue(opts: { maxRows?: number } = {}): Promise<num
   try {
     const s = getAiSettings();
     if (!caller && !aiReady(s)) {
-      lastBlockReason = s.enabled ? "AI 未配置（设置 → AI 模型）" : "AI 研判已关闭";
+      lastBlockReason = s.enabled ? "AI 未配置（系统设置 → AI 模型）" : "AI 研判已关闭";
       return 0;
     }
     const budget = s.dailyLimit - aiUsedToday();
@@ -268,7 +268,7 @@ export async function drainAiQueue(opts: { maxRows?: number } = {}): Promise<num
     const rows = all<PendingRow>(
       `SELECT m.id, m.project_id, m.ai_attempts, m.published_at, i.title, i.summary, i.content, i.author, i.site_name, i.platform
          FROM mentions m JOIN items i ON i.id = m.item_id
-        WHERE m.ai_status = 'pending' AND (m.ai_next_at IS NULL OR m.ai_next_at <= ?)
+        WHERE m.ai_status = 'pending' AND m.deleted_at IS NULL AND (m.ai_next_at IS NULL OR m.ai_next_at <= ?)
           AND (i.content_status != 'pending' OR m.matched_at <= ?)
         ORDER BY m.id DESC LIMIT ?`,
       new Date(now).toISOString(),
@@ -324,13 +324,18 @@ export function stopAiWorker(): void {
 }
 
 export function pendingAiCount(): number {
-  return get<{ n: number }>("SELECT COUNT(*) AS n FROM mentions WHERE ai_status = 'pending'")?.n ?? 0;
+  return get<{ n: number }>("SELECT COUNT(*) AS n FROM mentions WHERE ai_status = 'pending' AND deleted_at IS NULL")?.n ?? 0;
 }
 
 /** 重新研判：清掉 AI 结论（人工校正保留），重新排队。 */
-export function requeueMentions(where: { mentionId?: number; projectId?: number; onlyFailed?: boolean }): number {
-  const clauses: string[] = [];
+export function requeueMentions(where: { mentionId?: number; ids?: number[]; projectId?: number; onlyFailed?: boolean }): number {
+  const clauses: string[] = ["deleted_at IS NULL"];
   const params: (string | number)[] = [];
+  if (where.ids) {
+    if (!where.ids.length) return 0;
+    clauses.push(`id IN (${where.ids.map(() => "?").join(",")})`);
+    params.push(...where.ids);
+  }
   if (where.mentionId) {
     clauses.push("id = ?");
     params.push(where.mentionId);
@@ -340,7 +345,7 @@ export function requeueMentions(where: { mentionId?: number; projectId?: number;
     params.push(where.projectId);
   }
   if (where.onlyFailed) clauses.push("ai_status IN ('failed', 'skipped')");
-  if (!clauses.length) return 0;
+  if (clauses.length < 2) return 0;
   const r = run(
     `UPDATE mentions SET ai_status = 'pending', ai_attempts = 0, ai_next_at = NULL, ai_error = NULL, updated_at = ? WHERE ${clauses.join(" AND ")}`,
     nowIso(),

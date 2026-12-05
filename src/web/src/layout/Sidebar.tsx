@@ -1,0 +1,310 @@
+/**
+ * RuoYi 式左侧菜单：深色全高侧栏，多级目录可折叠（箭头指示展开 / 收起），当前页高亮。
+ *
+ * - 展开模式：目录点击展开 / 收起，展开状态记在本机；当前页面所在的目录自动展开；
+ *   收起的子菜单设为 inert，键盘 Tab 不会跳进看不见的链接。
+ * - 收起模式（只显示图标）：鼠标移到、键盘聚焦或点按（触屏）目录图标时，在右侧弹出它的子菜单；
+ *   移开、焦点离开、点菜单外面或按 Esc 关闭（Esc 后焦点回到图标）。
+ * - 手机：从左侧滑出，点菜单后自动关闭。
+ */
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, LoaderCircle, X } from "lucide-react";
+import { cx } from "../ui.tsx";
+import { containsKey, findTrail, type MenuNode } from "./menu.ts";
+
+const OPEN_KEY = "yq_menu_open";
+
+// 深色侧栏上用亮一档的状态色；只是装饰，旁边总有读屏可读的文字
+const STATUS_DOT: Record<string, { color: string; text: string }> = {
+  alert: { color: "#eb6263", text: "预警" },
+  watch: { color: "#f18a59", text: "关注" },
+  calm: { color: "#53c556", text: "平稳" },
+  off: { color: "#8a7d72", text: "已停用" },
+};
+
+function loadOpen(): Set<string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "null") as unknown;
+    if (Array.isArray(v)) return new Set(v.map(String));
+  } catch {
+    /* 用默认值 */
+  }
+  return new Set(["monitor", "monitor-projects"]);
+}
+
+type TreeProps = {
+  activeKey: string;
+  open: Set<string>;
+  toggle: (key: string) => void;
+  onNavigate?: () => void;
+};
+
+export function Sidebar({
+  menu,
+  activeKey,
+  collapsed,
+  mobileOpen,
+  onCloseMobile,
+}: {
+  menu: MenuNode[];
+  activeKey: string;
+  collapsed: boolean;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+}) {
+  const [open, setOpen] = useState<Set<string>>(loadOpen);
+
+  // 当前页面的祖先目录自动展开
+  useEffect(() => {
+    const trail = findTrail(menu, activeKey);
+    if (trail.length < 2) return;
+    setOpen((prev) => {
+      const missing = trail.slice(0, -1).filter((n) => !prev.has(n.key));
+      if (!missing.length) return prev;
+      const next = new Set(prev);
+      for (const n of missing) next.add(n.key);
+      return next;
+    });
+  }, [activeKey, menu]);
+
+  useEffect(() => {
+    localStorage.setItem(OPEN_KEY, JSON.stringify([...open]));
+  }, [open]);
+
+  const toggle = (key: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+
+  const tree = { activeKey, open, toggle };
+
+  return (
+    <>
+      <aside
+        aria-label="主菜单"
+        className={cx("sticky top-0 hidden h-dvh shrink-0 flex-col bg-sb text-sb-text transition-[width] duration-200 lg:flex", collapsed ? "w-14" : "w-56")}
+      >
+        <Brand collapsed={collapsed} />
+        <nav className="flex-1 overflow-x-hidden overflow-y-auto py-1">{collapsed ? <Rail nodes={menu} {...tree} /> : <Tree nodes={menu} depth={0} {...tree} />}</nav>
+      </aside>
+      {mobileOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden">
+          <div className="absolute inset-0 bg-black/45" onClick={onCloseMobile} />
+          <aside aria-label="主菜单" className="anim-drawer absolute inset-y-0 left-0 flex w-64 flex-col bg-sb text-sb-text">
+            <div className="relative">
+              <Brand collapsed={false} />
+              <button type="button" onClick={onCloseMobile} aria-label="关闭菜单" className="absolute top-3 right-2 rounded p-1.5 text-sb-muted hover:bg-sb-hover hover:text-white">
+                <X className="size-4" aria-hidden />
+              </button>
+            </div>
+            <nav className="flex-1 overflow-y-auto py-1">
+              <Tree nodes={menu} depth={0} {...tree} onNavigate={onCloseMobile} />
+            </nav>
+          </aside>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** 侧栏顶部的标识：一块小牌子上的口碑波形 */
+export function SignMark({ className = "size-7" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 28 28" className={cx("shrink-0", className)} aria-hidden>
+      <rect width="28" height="28" rx="6" fill="#ffffff" />
+      <g fill="#563720">
+        <rect x="5" y="8" width="3" height="5.5" rx="1" />
+        <rect x="10" y="5" width="3" height="8.5" rx="1" />
+        <rect x="15" y="9.5" width="3" height="4" rx="1" />
+        <rect x="20" y="7" width="3" height="6.5" rx="1" />
+      </g>
+      <g fill="#d9442f">
+        <rect x="5" y="15" width="3" height="2.5" rx="1" />
+        <rect x="10" y="15" width="3" height="2" rx="1" />
+        <rect x="15" y="15" width="3" height="7" rx="1" />
+        <rect x="20" y="15" width="3" height="3.5" rx="1" />
+      </g>
+    </svg>
+  );
+}
+
+function Brand({ collapsed }: { collapsed: boolean }) {
+  return (
+    <a href="#/" className={cx("flex h-13 shrink-0 items-center gap-2.5 border-b border-sb-line no-underline", collapsed ? "justify-center px-0" : "px-4")} title="舆情监测">
+      <SignMark />
+      {!collapsed && <span className="truncate text-[16px] font-bold tracking-wide text-white">舆情监测</span>}
+    </a>
+  );
+}
+
+function StatusDot({ status }: { status: string }) {
+  const s = STATUS_DOT[status] ?? STATUS_DOT.off!;
+  return (
+    <span className="grid size-4 shrink-0 place-items-center">
+      <span aria-hidden className="size-2 rounded-full" style={{ background: s.color }} />
+      <span className="sr-only">{s.text}：</span>
+    </span>
+  );
+}
+
+function Tree({ nodes, depth, ...props }: TreeProps & { nodes: MenuNode[]; depth: number }) {
+  return (
+    <ul className="list-none p-0">
+      {nodes.map((n) => (
+        <Node key={n.key} node={n} depth={depth} {...props} />
+      ))}
+    </ul>
+  );
+}
+
+function Node({ node, depth, activeKey, open, toggle, onNavigate }: TreeProps & { node: MenuNode; depth: number }) {
+  const Icon = node.icon;
+  const pad = { paddingLeft: 16 + depth * 18 };
+  if (node.children) {
+    const isOpen = open.has(node.key);
+    const inside = containsKey(node, activeKey);
+    return (
+      <li>
+        <button
+          type="button"
+          aria-expanded={isOpen}
+          onClick={() => toggle(node.key)}
+          style={pad}
+          className={cx("flex h-11 w-full items-center gap-2.5 pr-3 text-left text-[14px] transition-colors hover:bg-sb-hover", inside ? "text-white" : "text-sb-text")}
+        >
+          {Icon ? <Icon className="size-4 shrink-0" aria-hidden /> : <span className="size-4 shrink-0" />}
+          <span className="min-w-0 flex-1 truncate">{node.title}</span>
+          <ChevronDown className={cx("size-3.5 shrink-0 text-sb-muted transition-transform duration-200", !isOpen && "-rotate-90")} aria-hidden />
+        </button>
+        <div className={cx("grid transition-[grid-template-rows] duration-200", isOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]")} inert={!isOpen}>
+          <div className="overflow-hidden bg-sb-sub">
+            <Tree nodes={node.children} depth={depth + 1} activeKey={activeKey} open={open} toggle={toggle} onNavigate={onNavigate} />
+          </div>
+        </div>
+      </li>
+    );
+  }
+  const active = node.key === activeKey;
+  return (
+    <li>
+      <a
+        href={`#${node.path}`}
+        aria-current={active ? "page" : undefined}
+        onClick={onNavigate}
+        style={pad}
+        className={cx(
+          "relative flex h-10 items-center gap-2.5 pr-3 text-[14px] no-underline transition-colors hover:bg-sb-hover",
+          active ? "bg-sb-hover font-medium text-sb-active" : node.dim ? "text-sb-muted" : "text-sb-text",
+        )}
+      >
+        {active && <span aria-hidden className="absolute inset-y-1 left-0 w-[3px] rounded-r bg-sb-active" />}
+        {node.status ? <StatusDot status={node.status} /> : Icon ? <Icon className="size-4 shrink-0" aria-hidden /> : <span className="size-4 shrink-0" />}
+        <span className="min-w-0 flex-1 truncate">{node.title}</span>
+        {node.running ? (
+          <LoaderCircle className="size-3.5 shrink-0 animate-spin text-sb-muted" aria-label="采集中" />
+        ) : node.badge ? (
+          <span className="tnum shrink-0 rounded-full bg-white/10 px-1.5 text-[11px] leading-[18px] text-sb-text" title={`${node.badge} 条未读`}>
+            {node.badge > 99 ? "99+" : node.badge}
+          </span>
+        ) : null}
+      </a>
+    </li>
+  );
+}
+
+/** 收起模式：只显示一级图标，目录在右侧弹出子菜单 */
+function Rail({ nodes, ...props }: TreeProps & { nodes: MenuNode[] }) {
+  const [fly, setFly] = useState<{ key: string; top: number } | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const listRef = useRef<HTMLUListElement>(null);
+  const refocusing = useRef(false); // 按 Esc 把焦点还给图标时，不要因为聚焦又弹出来
+
+  const show = (key: string, el: HTMLElement) => {
+    window.clearTimeout(timer.current);
+    const top = el.getBoundingClientRect().top;
+    setFly({ key, top: Math.max(8, Math.min(top, window.innerHeight - 160)) });
+  };
+  const hideSoon = () => {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setFly(null), 160);
+  };
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  // 触屏没有「移开」：点菜单外面任意位置关闭
+  useEffect(() => {
+    if (!fly) return;
+    const onDown = (e: PointerEvent) => {
+      if (!listRef.current?.contains(e.target as Node)) setFly(null);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [fly]);
+
+  return (
+    <ul ref={listRef} className="list-none p-0">
+      {nodes.map((n) => {
+        const Icon = n.icon;
+        const inside = containsKey(n, props.activeKey);
+        const itemClass = cx("relative grid h-11 w-full place-items-center transition-colors hover:bg-sb-hover", inside ? "text-sb-active" : "text-sb-text");
+        return (
+          <li
+            key={n.key}
+            // 只认真正的鼠标悬停：触屏点按后浏览器会补发一串模拟鼠标事件（包括移回原光标处的 mouseout），
+            // 用 mouse 事件的话浮层刚打开就被关掉。触屏靠点按打开、点外面关闭。
+            onPointerEnter={(e) => {
+              if (e.pointerType !== "mouse") return;
+              if (n.children) show(n.key, e.currentTarget);
+              else setFly(null);
+            }}
+            onPointerLeave={(e) => e.pointerType === "mouse" && hideSoon()}
+            onBlur={(e) => {
+              // 焦点移出这一项（Tab 出浮层、点到页面别处）就收起；移到下一个图标时那边会立刻重新弹出
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) hideSoon();
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape" || fly?.key !== n.key) return;
+              e.stopPropagation();
+              setFly(null);
+              refocusing.current = true;
+              e.currentTarget.querySelector<HTMLButtonElement>("button")?.focus();
+              refocusing.current = false;
+            }}
+          >
+            {n.children ? (
+              <button
+                type="button"
+                aria-label={n.title}
+                aria-haspopup="true"
+                aria-expanded={fly?.key === n.key}
+                title={n.title}
+                className={itemClass}
+                onFocus={(e) => !refocusing.current && show(n.key, e.currentTarget)}
+                // 只打开不切换：鼠标移入、按下聚焦都已打开过，点击若再切换就会把它关掉（触屏上永远打不开）
+                onClick={(e) => show(n.key, e.currentTarget)}
+              >
+                {inside && <span aria-hidden className="absolute inset-y-1 left-0 w-[3px] rounded-r bg-sb-active" />}
+                {Icon && <Icon className="size-[18px]" aria-hidden />}
+              </button>
+            ) : (
+              <a href={`#${n.path}`} aria-label={n.title} title={n.title} aria-current={n.key === props.activeKey ? "page" : undefined} className={itemClass}>
+                {inside && <span aria-hidden className="absolute inset-y-1 left-0 w-[3px] rounded-r bg-sb-active" />}
+                {Icon && <Icon className="size-[18px]" aria-hidden />}
+              </a>
+            )}
+            {n.children && fly?.key === n.key && (
+              <div
+                className="anim-fade fixed left-14 z-50 w-60 overflow-y-auto rounded-r-md border border-sb-line bg-sb py-1 shadow-xl"
+                style={{ top: fly.top, maxHeight: `calc(100dvh - ${fly.top + 8}px)` }}
+              >
+                <p className="px-4 pt-1.5 pb-1 text-[12px] text-sb-muted">{n.title}</p>
+                <Tree nodes={n.children} depth={0} {...props} onNavigate={() => setFly(null)} />
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

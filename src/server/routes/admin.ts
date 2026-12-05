@@ -35,8 +35,11 @@ import {
   sourceUsage,
   updateMention,
   type MentionPatch,
+  getItemDetail,
+  listItems,
 } from "../queries.ts";
-import { AI_PRESETS, isPlatform, type MentionFilter, type Risk, type SentimentLabel } from "../../shared/types.ts";
+import { batchItems, batchMentions } from "../manage.ts";
+import { AI_PRESETS, isPlatform, type ItemFilter, type MentionFilter, type Risk, type SentimentLabel } from "../../shared/types.ts";
 import type { SourceRow } from "../collect/sources.ts";
 
 async function body(c: Context): Promise<Record<string, unknown>> {
@@ -76,7 +79,11 @@ export function parseFilter(q: (key: string) => string | undefined): MentionFilt
   const relevance = q("relevance");
   if (relevance === "relevant" || relevance === "irrelevant" || relevance === "all") f.relevance = relevance;
   const state = q("state");
-  if (state === "new" || state === "read") f.state = state;
+  if (state === "new" || state === "read" || state === "deleted") f.state = state;
+  const runId = Number(q("runId") ?? q("run_id"));
+  if (Number.isInteger(runId) && runId > 0) f.runId = runId;
+  const aiStatus = q("aiStatus");
+  if (aiStatus === "pending" || aiStatus === "done" || aiStatus === "failed" || aiStatus === "skipped") f.aiStatus = aiStatus;
   const text = q("q");
   if (text) f.q = text.slice(0, 100);
   const sort = q("sort");
@@ -255,6 +262,28 @@ export function registerAdminRoutes(app: Hono): void {
     return c.json(listMentions(filter, { projectId, fold: c.req.query("fold") !== "0" }, Number(c.req.query("page") ?? 1), Number(c.req.query("pageSize") ?? 30)));
   });
 
+  // 注意：这几条固定路径要在 /api/mentions/:id 之前注册
+  app.get("/api/mentions/export.csv", (c) => {
+    const projectId = Number(c.req.query("projectId") ?? 0) || null;
+    const csv = exportMentionsCsv(parseFilter((k) => c.req.query(k)), { projectId, fold: c.req.query("fold") === "1" });
+    const name = encodeURIComponent(`采集结果-${new Date().toISOString().slice(0, 10)}.csv`);
+    return c.body(csv, 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename*=UTF-8''${name}` });
+  });
+
+  app.post("/api/mentions/batch", async (c) => {
+    try {
+      const b = await body(c);
+      return c.json({ changed: batchMentions(b.ids, b.action, b.score) });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.delete("/api/mentions/:id", (c) => {
+    const m = updateMention(idParam(c), { deleted: true });
+    return m ? c.json(m) : fail(c, "条目不存在", 404);
+  });
+
   app.get("/api/mentions/:id", (c) => {
     const m = getMentionDetail(idParam(c));
     return m ? c.json({ ...m, related: relatedMentions(m.id) }) : fail(c, "条目不存在", 404);
@@ -276,6 +305,41 @@ export function registerAdminRoutes(app: Hono): void {
   });
 
   app.post("/api/mentions/:id/reanalyze", (c) => c.json({ queued: requeueMentions({ mentionId: idParam(c) }) }));
+
+  /* ---------- 内容库 ---------- */
+  app.get("/api/items", (c) => {
+    const q = (k: string) => c.req.query(k);
+    const f: ItemFilter = {};
+    if (q("q")) f.q = q("q")!.slice(0, 100);
+    if (q("source")) f.sourceId = q("source");
+    const platform = q("platform");
+    if (platform && isPlatform(platform)) f.platform = platform;
+    const days = Number(q("days"));
+    if (Number.isFinite(days) && days > 0) f.days = Math.min(days, 3650);
+    const matched = q("matched");
+    if (matched === "yes" || matched === "none") f.matched = matched;
+    const projectId = Number(q("projectId"));
+    if (Number.isInteger(projectId) && projectId > 0) f.projectId = projectId;
+    const runId = Number(q("runId"));
+    if (Number.isInteger(runId) && runId > 0) f.runId = runId;
+    const cs = q("contentStatus");
+    if (cs && ["none", "pending", "ok", "failed", "skipped"].includes(cs)) f.contentStatus = cs;
+    return c.json(listItems(f, Number(q("page") ?? 1), Number(q("pageSize") ?? 30)));
+  });
+
+  app.post("/api/items/batch", async (c) => {
+    try {
+      const b = await body(c);
+      return c.json({ changed: batchItems(b.ids, b.action) });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.get("/api/items/:id", (c) => {
+    const item = getItemDetail(idParam(c));
+    return item ? c.json(item) : fail(c, "内容不存在", 404);
+  });
 
   /* ---------- 信息源 ---------- */
   app.get("/api/sources", (c) => c.json(sourceViews()));

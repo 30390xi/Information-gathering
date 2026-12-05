@@ -32,6 +32,13 @@
   --color-mid: var(--c-mid);
   --color-low: var(--c-low);
   --color-ok: var(--c-ok);
+  --color-sb: var(--c-sb-bg);
+  --color-sb-sub: var(--c-sb-sub);
+  --color-sb-hover: var(--c-sb-hover);
+  --color-sb-line: var(--c-sb-line);
+  --color-sb-text: var(--c-sb-text);
+  --color-sb-muted: var(--c-sb-muted);
+  --color-sb-active: var(--c-sb-active);
   --font-sans: "Barlow", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif;
 }
 
@@ -62,6 +69,14 @@
   --c-mid: #f18a59;
   --c-low: #fbb315;
   --c-ok: #0a8a1f;
+  /* 左侧菜单（RuoYi 式深色侧栏，取导视牌的深棕；浅色、深色主题都用这一套） */
+  --c-sb-bg: #2b211a;
+  --c-sb-sub: #221a14;
+  --c-sb-hover: #3a2d23;
+  --c-sb-line: #3d3027;
+  --c-sb-text: #d8cdc3;
+  --c-sb-muted: #a59587;
+  --c-sb-active: #f0c18f;
 }
 
 @media (prefers-color-scheme: dark) {

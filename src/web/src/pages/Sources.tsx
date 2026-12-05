@@ -8,9 +8,9 @@ import { navigate } from "../lib/router.ts";
 import { Button, ErrorNote, Spinner, Toggle, cx, useToast } from "../ui.tsx";
 
 const SETUP: Record<string, { text: string; href: string }> = {
-  weibo: { text: "粘贴微博 Cookie", href: "#/settings" },
-  deepseek: { text: "填写 DeepSeek 密钥", href: "#/settings" },
-  local: { text: "运行本机采集器", href: "#/settings" },
+  weibo: { text: "粘贴微博 Cookie", href: "#/settings/accounts" },
+  deepseek: { text: "填写 DeepSeek 密钥", href: "#/settings/ai" },
+  local: { text: "运行本机采集器", href: "#/settings/collector" },
 };
 
 export function SourcesPage() {

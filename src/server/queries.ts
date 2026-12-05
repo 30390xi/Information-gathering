@@ -14,6 +14,8 @@ import {
   SENTIMENT_TEXT,
   isPlatform,
   sentimentLabel,
+  type ItemFilter,
+  type ItemView,
   type MentionDetail,
   type MentionFilter,
   type MentionView,
@@ -53,6 +55,8 @@ type MentionRow = {
   state: string;
   note: string | null;
   updated_at: string;
+  run_id: number | null;
+  deleted_at: string | null;
   title: string;
   url: string;
   item_summary: string;
@@ -112,6 +116,8 @@ function toMentionView(r: MentionRow, dupCount = 0): MentionView {
     manual: { score: r.manual_sentiment, relevant: bool(r.manual_relevant), note: r.note },
     effective: { score: effScore, label: effRelevant === 0 ? null : sentimentLabel(effScore), relevant: bool(effRelevant) },
     dupCount,
+    runId: r.run_id,
+    deletedAt: r.deleted_at,
     item: {
       id: r.item_id,
       title: r.title,
@@ -188,9 +194,23 @@ function buildWhere(filter: MentionFilter, scope: ListScope): { where: string; p
     clauses.push("m.risk = ?");
     params.push(filter.risk);
   }
-  if (filter.state) {
-    clauses.push("m.state = ?");
-    params.push(filter.state);
+  if (filter.state === "deleted") {
+    clauses.push("m.deleted_at IS NOT NULL");
+  } else {
+    // 增量同步要把删除也同步给调用方（带 deleted 标记），其余场景不显示回收站里的条目
+    if (!scope.updatedSince) clauses.push("m.deleted_at IS NULL");
+    if (filter.state === "new" || filter.state === "read") {
+      clauses.push("m.state = ?");
+      params.push(filter.state);
+    }
+  }
+  if (filter.runId) {
+    clauses.push("m.run_id = ?");
+    params.push(filter.runId);
+  }
+  if (filter.aiStatus) {
+    clauses.push("m.ai_status = ?");
+    params.push(filter.aiStatus);
   }
   if (filter.q?.trim()) {
     const like = `%${escapeLike(filter.q.trim())}%`;
@@ -200,7 +220,7 @@ function buildWhere(filter: MentionFilter, scope: ListScope): { where: string; p
   if (scope.fold) {
     // 转载折叠：同一项目里标题指纹相同的，只保留最早入库的一条
     clauses.push(`(i.title_fp = '' OR m.id = (SELECT MIN(m2.id) FROM mentions m2 JOIN items i2 ON i2.id = m2.item_id
-                   WHERE m2.project_id = m.project_id AND i2.title_fp = i.title_fp))`);
+                   WHERE m2.project_id = m.project_id AND i2.title_fp = i.title_fp AND (m2.deleted_at IS NULL) = (m.deleted_at IS NULL)))`);
   }
   return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", params };
 }
@@ -219,7 +239,7 @@ function dupCounts(rows: MentionRow[]): Map<string, number> {
   if (!fps.length) return out;
   for (const r of all<{ project_id: number; title_fp: string; n: number }>(
     `SELECT m.project_id, i.title_fp, COUNT(*) AS n FROM mentions m JOIN items i ON i.id = m.item_id
-      WHERE m.project_id IN (${projects.map(() => "?").join(",")}) AND i.title_fp IN (${fps.map(() => "?").join(",")})
+      WHERE m.project_id IN (${projects.map(() => "?").join(",")}) AND i.title_fp IN (${fps.map(() => "?").join(",")}) AND m.deleted_at IS NULL
       GROUP BY m.project_id, i.title_fp`,
     ...projects,
     ...fps,
@@ -256,12 +276,12 @@ export function getMentionDetail(id: number): MentionDetail | null {
 export function relatedMentions(id: number): MentionView[] {
   const r = get<{ project_id: number; title_fp: string }>("SELECT m.project_id, i.title_fp FROM mentions m JOIN items i ON i.id = m.item_id WHERE m.id = ?", id);
   if (!r || !r.title_fp) return [];
-  return all<MentionRow>(`${SELECT_MENTION} WHERE m.project_id = ? AND i.title_fp = ? AND m.id != ? ORDER BY m.published_at LIMIT 50`, r.project_id, r.title_fp, id).map((row) =>
+  return all<MentionRow>(`${SELECT_MENTION} WHERE m.project_id = ? AND i.title_fp = ? AND m.id != ? AND m.deleted_at IS NULL ORDER BY m.published_at LIMIT 50`, r.project_id, r.title_fp, id).map((row) =>
     toMentionView(row),
   );
 }
 
-export type MentionPatch = { state?: "new" | "read"; manualScore?: number | null; manualRelevant?: boolean | null; note?: string | null };
+export type MentionPatch = { state?: "new" | "read"; manualScore?: number | null; manualRelevant?: boolean | null; note?: string | null; deleted?: boolean };
 
 export function updateMention(id: number, patch: MentionPatch): MentionView | null {
   const sets: string[] = [];
@@ -284,9 +304,13 @@ export function updateMention(id: number, patch: MentionPatch): MentionView | nu
     sets.push("note = ?");
     params.push(patch.note ? String(patch.note).slice(0, 500) : null);
   }
+  if (patch.deleted !== undefined) {
+    sets.push("deleted_at = ?");
+    params.push(patch.deleted ? nowIso() : null);
+  }
   if (!sets.length) return getMention(id);
   // 只改已读状态不算内容变化，不刷新 updated_at（开放接口按它做增量同步）
-  const contentChanged = patch.manualScore !== undefined || patch.manualRelevant !== undefined || patch.note !== undefined;
+  const contentChanged = patch.manualScore !== undefined || patch.manualRelevant !== undefined || patch.note !== undefined || patch.deleted !== undefined;
   if (contentChanged) {
     sets.push("updated_at = ?");
     params.push(nowIso());
@@ -360,7 +384,7 @@ export function overview(): OverviewResponse {
             SUM(CASE WHEN m.matched_at >= ? AND (${LABEL_SQL}) = 'negative' THEN 1 ELSE 0 END) AS negative24h,
             SUM(CASE WHEN m.ai_status = 'pending' THEN 1 ELSE 0 END) AS pending,
             SUM(CASE WHEN m.state = 'new' AND (${LABEL_SQL}) != 'irrelevant' THEN 1 ELSE 0 END) AS unread
-       FROM mentions m`,
+       FROM mentions m WHERE m.deleted_at IS NULL`,
     dayAgo,
     dayAgo,
   );
@@ -411,6 +435,8 @@ type RunRow = {
   detail: string;
   project_name: string | null;
   source_name: string | null;
+  has_results: number;
+  has_items: number;
 };
 
 export function listRuns(filter: { projectId?: number; sourceId?: string; status?: string }, page = 1, pageSize = 30): Paged<RunView> {
@@ -433,7 +459,11 @@ export function listRuns(filter: { projectId?: number; sourceId?: string; status
   const p = Math.max(page, 1);
   const total = get<{ n: number }>(`SELECT COUNT(*) AS n FROM runs r ${where}`, ...params)?.n ?? 0;
   const rows = all<RunRow>(
-    `SELECT r.*, p.name AS project_name, s.name AS source_name FROM runs r
+    // has_results / has_items：这一轮还有能看的舆情 / 内容（升级前的采集没有记批次；也可能已被删除）
+    `SELECT r.*, p.name AS project_name, s.name AS source_name,
+            EXISTS (SELECT 1 FROM mentions m WHERE m.run_id = r.id AND m.deleted_at IS NULL) AS has_results,
+            EXISTS (SELECT 1 FROM items i WHERE i.run_id = r.id) AS has_items
+       FROM runs r
        LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN sources s ON s.id = r.source_id
        ${where} ORDER BY r.id DESC LIMIT ? OFFSET ?`,
     ...params,
@@ -457,6 +487,8 @@ export function listRuns(filter: { projectId?: number; sourceId?: string; status
       matched: r.matched,
       error: r.error,
       tasks: parseJson<RunTask[]>(r.detail, []),
+      hasResults: Boolean(r.has_results),
+      hasItems: Boolean(r.has_items),
     })),
     total,
     page: p,
@@ -474,7 +506,7 @@ export function sourceUsage(): Map<string, { projectCount: number; mentions7d: n
   }
   const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
   for (const r of all<{ source_id: string; n: number }>(
-    "SELECT i.source_id, COUNT(*) AS n FROM mentions m JOIN items i ON i.id = m.item_id WHERE m.matched_at >= ? GROUP BY i.source_id",
+    "SELECT i.source_id, COUNT(*) AS n FROM mentions m JOIN items i ON i.id = m.item_id WHERE m.matched_at >= ? AND m.deleted_at IS NULL GROUP BY i.source_id",
     weekAgo,
   )) {
     const e = out.get(r.source_id);
@@ -520,4 +552,110 @@ export function exportMentionsCsv(filter: MentionFilter, scope: ListScope): stri
       beijing(m.matchedAt),
     ]),
   );
+}
+
+/* ------------------------------------------------------------------ *
+ * 内容库：所有采集到的原始内容（包括没有命中任何项目的）
+ * ------------------------------------------------------------------ */
+
+type ItemListRow = {
+  id: number;
+  url: string;
+  title: string;
+  summary: string;
+  author: string | null;
+  site_name: string | null;
+  platform: string;
+  source_id: string;
+  source_name: string | null;
+  published_at: string | null;
+  first_seen_at: string;
+  image_url: string | null;
+  metrics: string;
+  content_status: string;
+  run_id: number | null;
+  project_list: string | null;
+};
+
+const ALIVE_MENTION = "SELECT 1 FROM mentions mm WHERE mm.item_id = i.id AND mm.deleted_at IS NULL";
+
+function toItemView(r: ItemListRow): ItemView {
+  const projects = parseJson<{ id: number | null; name: string | null }[]>(r.project_list, []).filter(
+    (p): p is { id: number; name: string } => typeof p.id === "number" && typeof p.name === "string",
+  );
+  return {
+    id: r.id,
+    title: r.title,
+    url: r.url,
+    summary: r.summary,
+    author: r.author,
+    siteName: r.site_name,
+    platform: (isPlatform(r.platform) ? r.platform : "other") as Platform,
+    sourceId: r.source_id,
+    sourceName: r.source_name ?? r.source_id,
+    publishedAt: r.published_at,
+    firstSeenAt: r.first_seen_at,
+    imageUrl: r.image_url,
+    metrics: parseJson<Metrics>(r.metrics, {}),
+    contentStatus: r.content_status,
+    runId: r.run_id,
+    projects,
+  };
+}
+
+const SELECT_ITEM = `
+  SELECT i.id, i.url, i.title, i.summary, i.author, i.site_name, i.platform, i.source_id, i.published_at, i.first_seen_at, i.image_url,
+         i.metrics, i.content_status, i.run_id, s.name AS source_name,
+         (SELECT json_group_array(json_object('id', p.id, 'name', p.name)) FROM mentions mm JOIN projects p ON p.id = mm.project_id
+           WHERE mm.item_id = i.id AND mm.deleted_at IS NULL) AS project_list
+    FROM items i LEFT JOIN sources s ON s.id = i.source_id`;
+
+export function listItems(filter: ItemFilter, page = 1, pageSize = 30): Paged<ItemView> {
+  const clauses: string[] = [];
+  const params: Param[] = [];
+  if (filter.q?.trim()) {
+    const like = `%${escapeLike(filter.q.trim())}%`;
+    clauses.push("(i.title LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' OR i.site_name LIKE ? ESCAPE '\\' OR i.url LIKE ? ESCAPE '\\')");
+    params.push(like, like, like, like);
+  }
+  if (filter.sourceId) {
+    clauses.push("i.source_id = ?");
+    params.push(filter.sourceId);
+  }
+  if (filter.platform) {
+    clauses.push("i.platform = ?");
+    params.push(filter.platform);
+  }
+  if (filter.days) {
+    clauses.push("i.first_seen_at >= ?");
+    params.push(new Date(Date.now() - filter.days * 86_400_000).toISOString());
+  }
+  if (filter.runId) {
+    clauses.push("i.run_id = ?");
+    params.push(filter.runId);
+  }
+  if (filter.contentStatus) {
+    clauses.push("i.content_status = ?");
+    params.push(filter.contentStatus);
+  }
+  if (filter.matched === "none") clauses.push(`NOT EXISTS (${ALIVE_MENTION})`);
+  if (filter.matched === "yes") clauses.push(`EXISTS (${ALIVE_MENTION})`);
+  if (filter.projectId) {
+    clauses.push(`EXISTS (${ALIVE_MENTION} AND mm.project_id = ?)`);
+    params.push(filter.projectId);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const size = Math.min(Math.max(Math.round(pageSize) || 30, 1), 200);
+  const p = Math.max(Math.round(page) || 1, 1);
+  const total = get<{ n: number }>(`SELECT COUNT(*) AS n FROM items i ${where}`, ...params)?.n ?? 0;
+  const rows = all<ItemListRow>(`${SELECT_ITEM} ${where} ORDER BY i.first_seen_at DESC, i.id DESC LIMIT ? OFFSET ?`, ...params, size, (p - 1) * size);
+  return { items: rows.map(toItemView), total, page: p, pageSize: size };
+}
+
+export function getItemDetail(id: number): (ItemView & { content: string; mentions: MentionView[] }) | null {
+  const r = get<ItemListRow>(`${SELECT_ITEM} WHERE i.id = ?`, id);
+  if (!r) return null;
+  const content = get<{ content: string }>("SELECT content FROM items WHERE id = ?", id)?.content ?? "";
+  const mentions = all<MentionRow>(`${SELECT_MENTION} WHERE m.item_id = ? AND m.deleted_at IS NULL ORDER BY m.id`, id).map((row) => toMentionView(row));
+  return { ...toItemView(r), content, mentions };
 }

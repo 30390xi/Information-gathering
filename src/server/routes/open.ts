@@ -76,6 +76,7 @@ export function toOpenMention(m: MentionView, content?: string) {
     terms: m.terms,
     metrics: m.item.metrics,
     dupCount: m.dupCount,
+    deleted: Boolean(m.deletedAt),
   };
 }
 
@@ -148,8 +149,9 @@ export function registerOpenRoutes(app: Hono): void {
   const listHandler = (projectId: number | null) => (c: Context) => {
     const p = principal(c);
     const filter = parseFilter((k) => c.req.query(k));
-    if (filter.relevance === undefined) filter.relevance = "relevant";
     const updatedSince = c.req.query("updated_since") ?? c.req.query("updatedSince");
+    // 增量同步要拿到所有变化（包括被判为不相关、被删除的），调用方按 relevant / deleted 字段决定保留与否
+    if (filter.relevance === undefined) filter.relevance = updatedSince ? "all" : "relevant";
     const since = updatedSince && !Number.isNaN(Date.parse(updatedSince)) ? new Date(updatedSince).toISOString() : updatedSince ? "invalid" : null;
     if (since === "invalid") return err(c, 400, "bad_request", "updated_since 不是有效时间");
     const page = num(c.req.query("page"), 1);

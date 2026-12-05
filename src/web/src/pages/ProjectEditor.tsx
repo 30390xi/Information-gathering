@@ -8,6 +8,7 @@ import { fmtTime } from "../lib/format.ts";
 import { navigate } from "../lib/router.ts";
 import { Button, Dialog, ErrorNote, Field, Panel, Spinner, TagInput, Toggle, cx, useToast } from "../ui.tsx";
 import { useProjects } from "../App.tsx";
+import { ProjectHeader } from "./ProjectPage.tsx";
 
 type Preview = { scanned: number; matched: number; samples: { title: string; url: string; siteName: string | null; platform: string; publishedAt: string | null; terms: string[] }[] };
 
@@ -113,11 +114,15 @@ export function ProjectEditor({ id }: { id: number | null }) {
   const effectiveQueries = form.searchQueries.length ? form.searchQueries : queriesFrom(form.keywords);
 
   return (
-    <div className="max-w-[1180px]">
-      <header className="mb-5">
-        <p className="text-[13px] text-ink-3">{id ? existing.data?.name : "新项目"}</p>
-        <h1 className="mt-1 mb-0 text-[26px] font-bold">{id ? "编辑项目" : "新建项目"}</h1>
-      </header>
+    <div className="max-w-[1360px]">
+      {id && existing.data ? (
+        <ProjectHeader project={existing.data} tab="edit" onChanged={() => void existing.reload()} />
+      ) : (
+        <header className="mb-5">
+          <h1 className="text-[26px] font-bold">新建项目</h1>
+          <p className="mt-1.5 text-ink-2">每个景区（或文旅项目）建一个项目。保存后立即采集一轮，之后按设定的周期自动采集。</p>
+        </header>
+      )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="space-y-5">
