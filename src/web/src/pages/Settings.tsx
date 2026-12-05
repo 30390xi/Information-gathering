@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CircleCheck, PlugZap } from "lucide-react";
+import { CircleCheck, PlugZap, TriangleAlert } from "lucide-react";
 import type { AiSettingsView, CollectSettings } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
 import type { SettingsSection } from "../lib/router.ts";
@@ -238,14 +238,21 @@ function AccountsSection({ initial }: { initial: CookieStatus }) {
     <section id="accounts" className="scroll-mt-20">
       <Panel title="微博">
         <p className="mb-3 text-[14px] text-ink-2">
-          微博搜索需要登录状态。建议用一个专门的小号：浏览器登录 weibo.com，按 F12 打开开发者工具，在「网络」里任选一个 weibo.com 的请求，复制请求头里 Cookie 的整段值粘贴到下面。Cookie 一般几周到几个月会失效，失效后信息源页会提示。
+          微博搜索需要登录状态。建议用一个专门的小号：浏览器登录 weibo.com，按 F12 打开开发者工具，在「网络（Network）」里任选一个 weibo.com 的请求，复制「请求标头」里 Cookie 的整段值粘贴到下面（注意：不要用控制台 <code className="rounded bg-sunken px-1 text-[12px]">document.cookie</code> 获取，核心凭证 <code className="rounded bg-sunken px-1 text-[12px]">SUB</code> 为 HttpOnly 无法被脚本读取）。Cookie 一般几周到几个月会失效，失效后信息源页会提示。
         </p>
         <p className="mb-3 text-[13px]">
           {w.configured ? (
-            <span className="inline-flex items-center gap-1.5">
-              <CircleCheck className="size-4 text-ok" aria-hidden />
-              已保存（{fmtAgo(w.updatedAt)}更新），{w.hasAuth ? "包含登录凭证 SUB" : "但没找到登录凭证 SUB，可能复制得不完整"}
-            </span>
+            w.hasAuth ? (
+              <span className="inline-flex items-center gap-1.5">
+                <CircleCheck className="size-4 shrink-0 text-ok" aria-hidden />
+                已保存（{fmtAgo(w.updatedAt)}更新），包含登录凭证 SUB
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-high">
+                <TriangleAlert className="size-4 shrink-0" aria-hidden />
+                已保存（{fmtAgo(w.updatedAt)}更新），但缺少核心登录凭证 SUB（请勿用 document.cookie，改从 F12 网络请求头复制）
+              </span>
+            )
           ) : (
             <span className="text-ink-3">还没有配置，微博源会被跳过。</span>
           )}

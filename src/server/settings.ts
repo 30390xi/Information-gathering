@@ -355,7 +355,8 @@ type StoredCookies = Partial<Record<CookieSite, { enc: string; names: string[]; 
 
 export type CookieStatus = Record<CookieSite, { configured: boolean; names: string[]; hasAuth: boolean; updatedAt: string | null }>;
 
-const AUTH_HINT: Record<CookieSite, RegExp> = { weibo: /^(SUB|SUBP)$/ };
+// SUB 是 HttpOnly 的核心登录凭证，单靠非 HttpOnly 的 SUBP（如 document.cookie 读出的）无法通过微博鉴权
+const AUTH_HINT: Record<CookieSite, RegExp> = { weibo: /^SUB$/ };
 
 /** 接受浏览器复制的 Cookie 请求头（可带「Cookie:」前缀），或 Cookie-Editor 导出的 JSON 数组 */
 export function normalizeCookieInput(raw: string): { header: string; names: string[] } {
