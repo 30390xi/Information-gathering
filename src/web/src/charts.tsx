@@ -5,7 +5,7 @@
  * 上下共用同一个刻度。差评的尖刺一眼就能看到。
  * 发散配色经 dataviz 校验：好评 #1d7fb3 / 差评 #d9442f 色盲区分度 ΔE 19.2（暗色 17.5）。
  */
-import { useId, useMemo, useState, type KeyboardEvent } from "react";
+import { useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Table2, ChartColumn } from "lucide-react";
 import type { DailyBucket } from "../../shared/types.ts";
 import { useWidth } from "./lib/hooks.ts";
@@ -402,5 +402,163 @@ export function BarList({ rows, onPick, activeKey, emptyText = "暂无数据" }:
         </span>
       </div>
     </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 单序列每日柱状图（AI 费用、Token 用量）：一种颜色，悬停或键盘左右键看当天明细，可以切换成表格
+ * ------------------------------------------------------------------ */
+
+export type BarDatum = { key: string; label: string; value: number };
+
+export function ValueBars({
+  data,
+  height = 170,
+  format,
+  summary,
+  tooltip,
+  tableHead,
+  tableRow,
+}: {
+  data: BarDatum[];
+  height?: number;
+  /** 坐标轴与表格里的数值格式 */
+  format: (v: number) => string;
+  /** 给读屏的整体说明 */
+  summary: string;
+  /** 悬停时的明细 */
+  tooltip: (i: number) => ReactNode;
+  tableHead: string[];
+  tableRow: (i: number) => ReactNode[];
+}) {
+  const [ref, width] = useWidth<HTMLDivElement>();
+  const [active, setActive] = useState<number | null>(null);
+  const [table, setTable] = useState(false);
+  const titleId = useId();
+
+  const padL = 52;
+  const padR = 8;
+  const padT = 10;
+  const padB = 24;
+  const plotW = Math.max(0, width - padL - padR);
+  const plotH = Math.max(10, height - padT - padB);
+  const n = data.length || 1;
+  const slot = plotW / n;
+  const barW = Math.max(2, Math.min(24, slot * 0.6));
+  const max = Math.max(0, ...data.map((d) => d.value));
+  const step = niceStep(max || 1);
+  const top = Math.max(step, Math.ceil((max || 1) / step) * step);
+  const k = plotH / top;
+  const base = padT + plotH;
+  const ticks: number[] = [];
+  for (let v = step; v <= top + 1e-9; v += step) ticks.push(v);
+  const labelEvery = Math.max(1, Math.ceil(40 / Math.max(slot, 1)));
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "ArrowRight") setActive((a) => Math.min(n - 1, (a ?? -1) + 1));
+    else if (e.key === "ArrowLeft") setActive((a) => Math.max(0, (a ?? n) - 1));
+    else if (e.key === "Escape") setActive(null);
+    else return;
+    e.preventDefault();
+  };
+
+  return (
+    <figure>
+      <figcaption className="mb-2 flex justify-end">
+        <button type="button" onClick={() => setTable((t) => !t)} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[13px] text-ink-2 hover:bg-sunken hover:text-ink">
+          {table ? <ChartColumn className="size-3.5" aria-hidden /> : <Table2 className="size-3.5" aria-hidden />}
+          {table ? "看图表" : "看表格"}
+        </button>
+      </figcaption>
+      {table ? (
+        <div className="max-h-72 overflow-auto rounded border border-line">
+          <table className="w-full text-[13px]">
+            <thead className="sticky top-0 bg-sunken text-ink-2">
+              <tr>
+                {tableHead.map((h, i) => (
+                  <th key={h} className={cx("px-3 py-1.5 font-medium", i ? "text-right" : "text-left")}>
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="tnum">
+              {data
+                .map((_, i) => i)
+                .reverse()
+                .map((i) => (
+                  <tr key={data[i]!.key} className="border-t border-line">
+                    {tableRow(i).map((cell, j) => (
+                      <td key={j} className={cx("px-3 py-1.5", j ? "text-right" : "text-left")}>
+                        {cell}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div ref={ref} className="relative" style={{ height }}>
+          {width > 0 && (
+            <svg
+              width={width}
+              height={height}
+              role="img"
+              aria-labelledby={titleId}
+              tabIndex={0}
+              onKeyDown={onKey}
+              onBlur={() => setActive(null)}
+              className="block overflow-visible outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--c-btn)]"
+            >
+              <title id={titleId}>{summary}</title>
+              {ticks.map((v) => (
+                <g key={v}>
+                  <line x1={padL} x2={width - padR} y1={base - v * k} y2={base - v * k} stroke="var(--c-grid)" strokeWidth={1} shapeRendering="crispEdges" />
+                  <text x={padL - 6} y={base - v * k} dy="0.32em" textAnchor="end" className="tnum fill-[var(--c-ink-3)] text-[11px]">
+                    {format(v)}
+                  </text>
+                </g>
+              ))}
+              {active !== null && <rect x={padL + active * slot} y={padT} width={slot} height={plotH} fill="var(--c-sunken)" />}
+              {data.map((d, i) => {
+                if (d.value <= 0) return null;
+                const h = Math.max(2, d.value * k);
+                return <path key={d.key} d={segPath(padL + i * slot + (slot - barW) / 2, base - h, barW, h, true, false)} fill="var(--c-series)" opacity={active !== null && active !== i ? 0.55 : 1} />;
+              })}
+              <line x1={padL} x2={width - padR} y1={base} y2={base} stroke="var(--c-axis)" strokeWidth={1} shapeRendering="crispEdges" />
+              {data.map((d, i) =>
+                i % labelEvery === (n - 1) % labelEvery ? (
+                  <text key={d.key} x={padL + i * slot + slot / 2} y={height - 6} textAnchor="middle" className="tnum fill-[var(--c-ink-3)] text-[11px]">
+                    {d.label}
+                  </text>
+                ) : null,
+              )}
+              {data.map((d, i) => (
+                <rect
+                  key={d.key}
+                  x={padL + i * slot}
+                  y={0}
+                  width={slot}
+                  height={height}
+                  fill="transparent"
+                  onPointerEnter={() => setActive(i)}
+                  onPointerMove={() => setActive(i)}
+                  onPointerLeave={() => setActive(null)}
+                />
+              ))}
+            </svg>
+          )}
+          {active !== null && width > 0 && (
+            <div
+              role="status"
+              className="pointer-events-none absolute z-10 w-48 rounded-md border border-line bg-panel px-3 py-2 text-[13px] shadow-lg"
+              style={{ left: Math.min(Math.max(padL + active * slot + slot / 2 - 96, 0), Math.max(0, width - 192)), top: 4 }}
+            >
+              {tooltip(active)}
+            </div>
+          )}
+        </div>
+      )}
+    </figure>
   );
 }

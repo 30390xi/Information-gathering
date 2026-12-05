@@ -6,11 +6,12 @@
  *   POST https://api.deepseek.com/v1/tools/fetch   { url } → { title, content(Markdown) }
  *
  * query 最长 128 个字符，支持 site:（多个用 OR 连接）、after:YYYY-MM-DD 等操作符。
- * 只有返回非空结果的请求才计费（2026-12 价格：每千次 0.75 美元）。
+ * 只有返回非空结果的请求才计费（2026-12 官网价格：每千次 5 元 / 0.75 美元），调用次数记进 AI 用量统计。
  */
 import type { Platform } from "../../../shared/types.ts";
 import type { RawItem, SearchOptions } from "../types.ts";
 import { CONTENT_MAX } from "../../lib/article.ts";
+import { recordAiUsage } from "../../ai/usage.ts";
 
 export const DEEPSEEK_API = "https://api.deepseek.com";
 const QUERY_MAX = 128;
@@ -101,14 +102,22 @@ export async function searchDeepseek(
   const out: RawItem[] = [];
   const seen = new Set<string>();
   for (const q of buildDeepseekQueries(opts.query, cfg)) {
-    const data = await postJson<{ results?: SearchResult[] }>(
-      "/v1/tools/search",
-      apiKey,
-      { query: q, count: Math.min(Math.max(opts.limit, 1), 50), need_content: cfg.needContent !== false },
-      45_000,
-      fetchImpl,
-    );
+    let data: { results?: SearchResult[] };
+    try {
+      data = await postJson<{ results?: SearchResult[] }>(
+        "/v1/tools/search",
+        apiKey,
+        { query: q, count: Math.min(Math.max(opts.limit, 1), 50), need_content: cfg.needContent !== false },
+        45_000,
+        fetchImpl,
+      );
+    } catch (err) {
+      recordAiUsage({ purpose: "search", model: "deepseek", ok: false });
+      throw err;
+    }
     const results = data.results ?? [];
+    // 只有返回了结果的请求才计费
+    recordAiUsage({ purpose: "search", model: "deepseek", ok: true, billable: results.length > 0 });
     opts.log(`DeepSeek「${q}」${results.length} 条`);
     for (const r of results) {
       const url = String(r.url ?? "").trim();
@@ -142,6 +151,14 @@ export function markdownToText(md: string): string {
 }
 
 export async function fetchDeepseek(apiKey: string, url: string, fetchImpl: typeof fetch = fetch): Promise<{ title: string; content: string }> {
-  const data = await postJson<{ title?: string; content?: string }>("/v1/tools/fetch", apiKey, { url }, 45_000, fetchImpl);
+  let data: { title?: string; content?: string };
+  try {
+    data = await postJson<{ title?: string; content?: string }>("/v1/tools/fetch", apiKey, { url }, 45_000, fetchImpl);
+  } catch (err) {
+    recordAiUsage({ purpose: "fetch", model: "deepseek", ok: false });
+    throw err;
+  }
+  // 返回了页面内容才计费
+  recordAiUsage({ purpose: "fetch", model: "deepseek", ok: true, billable: Boolean(String(data.content ?? "").trim()) });
   return { title: String(data.title ?? ""), content: markdownToText(String(data.content ?? "")).slice(0, CONTENT_MAX) };
 }

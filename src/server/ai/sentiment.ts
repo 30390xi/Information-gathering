@@ -5,10 +5,12 @@
  * 队列就是 mentions 表里 ai_status = 'pending' 的行：重启后接着做；失败按 1/5/15/60 分钟重试。
  * 新闻类内容会先等正文抓取（最多 20 分钟），拿到正文再判，准确得多。
  * 人工校正过的结论会作为示例带进提示词，越用越贴合口径。
+ * 每次调用的 Token 用量记进 ai_usage（设置页的「AI 消耗与成本」）。
  */
 import { all, get, nowIso, run } from "../db.ts";
 import { aiReady, aiUsedToday, getAiSettings, type AiSettings } from "../settings.ts";
-import { chatCompletion } from "./client.ts";
+import { chatCompletion, usageOfError } from "./client.ts";
+import { recordAiUsage, type TokenUsage } from "./usage.ts";
 import { getProject, type ProjectRow } from "../collect/projects.ts";
 import { compileTerm, makeSnippet, type CompiledTerm } from "../lib/text.ts";
 import {
@@ -34,7 +36,7 @@ export type Verdict = {
   reason: string;
 };
 
-export type AiCaller = (prompts: { system: string; user: string }, s: AiSettings) => Promise<{ content: string; model: string }>;
+export type AiCaller = (prompts: { system: string; user: string }, s: AiSettings) => Promise<{ content: string; model: string; usage?: TokenUsage | null }>;
 let caller: AiCaller | null = null;
 /** 测试用：替换真实的模型调用 */
 export function setAiCallerForTest(fn: AiCaller | null): void {
@@ -207,18 +209,22 @@ function scheduleRetry(row: Pick<PendingRow, "id" | "ai_attempts">, error: strin
   run("UPDATE mentions SET ai_attempts = ?, ai_error = ?, ai_next_at = ? WHERE id = ?", attempts, error.slice(0, 300), next, row.id);
 }
 
-async function callModel(system: string, user: string, s: AiSettings, count: number): Promise<{ content: string; model: string }> {
+async function callModel(system: string, user: string, s: AiSettings, count: number): Promise<{ content: string; model: string; usage?: TokenUsage | null }> {
   if (caller) return caller({ system, user }, s);
   // 每条结论约 150–200 个 token，按批量留足余量（有的模型不接受过大的 max_tokens）
   const r = await chatCompletion(s, { system, user }, { maxTokens: 300 + 260 * count });
-  return { content: r.content, model: r.model };
+  return { content: r.content, model: r.model, usage: r.usage };
 }
 
 async function analyzeBatch(project: ProjectRow, rows: PendingRow[], s: AiSettings): Promise<void> {
   const system = buildSystemPrompt(project, examplesFor(project.id));
   const user = buildUserPayload(rows, projectTerms(project));
+  let called = false;
   try {
-    const { content, model } = await callModel(system, user, s, rows.length);
+    const { content, model, usage } = await callModel(system, user, s, rows.length);
+    called = true;
+    // 用量按设置里的模型名记（单价按它查）；拿到了回复就算成功调用，后面解析失败也已经计费
+    recordAiUsage({ purpose: "sentiment", model: s.model, usage, items: rows.length, ok: true });
     const verdicts = parseVerdicts(content, rows.map((_, i) => i));
     const now = nowIso();
     rows.forEach((row, index) => {
@@ -235,6 +241,7 @@ async function analyzeBatch(project: ProjectRow, rows: PendingRow[], s: AiSettin
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    if (!called) recordAiUsage({ purpose: "sentiment", model: s.model, usage: usageOfError(err), items: rows.length, ok: false });
     console.error(`[ai] 项目「${project.name}」研判失败：${msg}`);
     for (const row of rows) scheduleRetry(row, msg);
   }

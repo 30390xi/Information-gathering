@@ -7,6 +7,7 @@ import { useApi } from "../lib/hooks.ts";
 import { fmtAgo, fmtNum } from "../lib/format.ts";
 import { Button, ErrorNote, Field, Panel, Spinner, Toggle, useToast } from "../ui.tsx";
 import { BriefSettingsSection } from "./BriefSettings.tsx";
+import { AiUsagePanel } from "./AiUsage.tsx";
 
 type CookieStatus = { weibo: { configured: boolean; names: string[]; hasAuth: boolean; updatedAt: string | null } };
 type SettingsResponse = {
@@ -17,7 +18,7 @@ type SettingsResponse = {
 };
 
 const SECTION_TITLE: Record<SettingsSection, { title: string; hint: string }> = {
-  ai: { title: "AI 模型", hint: "研判用的大模型。默认 DeepSeek，也可以接任意 OpenAI 兼容的服务。" },
+  ai: { title: "AI 模型", hint: "研判用的大模型。默认 DeepSeek，也可以接任意 OpenAI 兼容的服务；下面能看到近 7 / 30 天的用量与预估费用。" },
   collect: { title: "采集与保留", hint: "新项目的默认采集间隔、每次取多少条、正文兜底和数据保留时间。" },
   accounts: { title: "平台账号", hint: "需要登录才能搜索的平台（目前是微博）。" },
   collector: { title: "本机采集器", hint: "抖音、小红书由放在公司电脑上的采集器采集后回传。" },
@@ -163,6 +164,7 @@ function AiSection({ initial, presets, blockReason, pending, onSaved }: { initia
           </div>
         </div>
       </Panel>
+      <AiUsagePanel currentModel={initial.model} />
     </section>
   );
 }

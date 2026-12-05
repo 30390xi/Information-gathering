@@ -32,6 +32,7 @@
   --color-mid: var(--c-mid);
   --color-low: var(--c-low);
   --color-ok: var(--c-ok);
+  --color-series: var(--c-series);
   --color-sb: var(--c-sb-bg);
   --color-sb-sub: var(--c-sb-sub);
   --color-sb-hover: var(--c-sb-hover);
@@ -69,6 +70,8 @@
   --c-mid: #f18a59;
   --c-low: #fbb315;
   --c-ok: #0a8a1f;
+  /* 单序列图表（AI 费用等）的柱色，经 dataviz 校验：浅色 #0369a1、深色 #0ea5e9 */
+  --c-series: #0369a1;
   /* 左侧菜单（现代深邃石板蓝 Slate Navy；浅色、深色主题均适用，WCAG AA+ 对比度） */
   --c-sb-bg: #0f172a;
   --c-sb-sub: #0b1120;
@@ -104,6 +107,7 @@
     --c-grid: #1e293b;
     --c-axis: #334155;
     --c-ok: #53c556;
+    --c-series: #0ea5e9;
   }
 }
 
@@ -131,6 +135,7 @@
   --c-grid: #1e293b;
   --c-axis: #334155;
   --c-ok: #53c556;
+  --c-series: #0ea5e9;
 }
 
 /* 元素默认样式放在 base 层、组件类放在 components 层：工具类（utilities 层）才能覆盖它们 */
@@ -290,6 +295,7 @@
     --c-grid: #e2e8f0;
     --c-axis: #cbd5e1;
     --c-ok: #0a8a1f;
+    --c-series: #0369a1;
   }
 
   @page {

@@ -7,7 +7,8 @@
  */
 import { all, parseJson, type Param } from "../db.ts";
 import { aiReady, getAiSettings, type AiSettings } from "../settings.ts";
-import { chatCompletion } from "../ai/client.ts";
+import { chatCompletion, usageOfError } from "../ai/client.ts";
+import { recordAiUsage, type TokenUsage } from "../ai/usage.ts";
 import { LABEL_SQL, dailyBuckets, listProjects, type ProjectRow } from "../collect/projects.ts";
 import {
   PLATFORM_LABEL,
@@ -27,7 +28,7 @@ import {
 } from "../../shared/types.ts";
 import { beijingDateTime, compareText, rangeText, type BriefWindow } from "./period.ts";
 
-export type BriefAiCaller = (prompts: { system: string; user: string }, s: AiSettings) => Promise<{ content: string; model: string }>;
+export type BriefAiCaller = (prompts: { system: string; user: string }, s: AiSettings) => Promise<{ content: string; model: string; usage?: TokenUsage | null }>;
 let aiCaller: BriefAiCaller | null = null;
 /** 测试用：替换真实的模型调用 */
 export function setBriefAiForTest(fn: BriefAiCaller | null): void {
@@ -429,10 +430,16 @@ export function parseAiBrief(content: string, candidates: number): AiBrief {
   return { headline, overview: str(o.overview, 400), events, complaints, suggestions };
 }
 
+/** 调一次模型并记下用量（简报撰写） */
 async function callAi(system: string, user: string, s: AiSettings): Promise<{ content: string; model: string }> {
-  if (aiCaller) return aiCaller({ system, user }, s);
-  const r = await chatCompletion(s, { system, user }, { maxTokens: 2000 });
-  return { content: r.content, model: r.model };
+  try {
+    const r = aiCaller ? await aiCaller({ system, user }, s) : await chatCompletion(s, { system, user }, { maxTokens: 2000 });
+    recordAiUsage({ purpose: "brief", model: s.model, usage: r.usage ?? null, ok: true });
+    return { content: r.content, model: r.model };
+  } catch (err) {
+    recordAiUsage({ purpose: "brief", model: s.model, usage: usageOfError(err), ok: false });
+    throw err;
+  }
 }
 
 /* ------------------------------------------------------------------ *

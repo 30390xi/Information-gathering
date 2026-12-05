@@ -5,7 +5,16 @@
 import { config } from "./config.ts";
 import { get, getSetting, setSetting } from "./db.ts";
 import { decryptSecret, encryptSecret, maskSecret } from "./lib/crypto.ts";
-import { AI_PRESETS, type AiSettingsView, type BriefSchedule, type CollectSettings } from "../shared/types.ts";
+import {
+  AI_PRESETS,
+  BUILTIN_MODEL_PRICES,
+  BUILTIN_TOOL_PRICES,
+  type AiPricing,
+  type AiSettingsView,
+  type BriefSchedule,
+  type CollectSettings,
+  type ModelPrice,
+} from "../shared/types.ts";
 
 /* ------------------------------------------------------------------ *
  * AI
@@ -161,6 +170,97 @@ export function deepseekKeyFromAi(): string {
   } catch {
     return "";
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * AI 单价（估算费用用）：内置 DeepSeek 官网参考价，设置页可以改或补充其它模型
+ * ------------------------------------------------------------------ */
+
+type StoredPricing = { models?: Record<string, ModelPrice>; search?: number; fetch?: number };
+
+function cleanPrice(v: unknown): ModelPrice | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  const num = (x: unknown) => {
+    const n = Number(x);
+    return Number.isFinite(n) && n >= 0 && n <= 100_000 ? Math.round(n * 10_000) / 10_000 : null;
+  };
+  const cacheMiss = num(o.cacheMiss);
+  const output = num(o.output);
+  if (cacheMiss === null || output === null) return null;
+  const cacheHit = num(o.cacheHit) ?? cacheMiss;
+  const mult = Number(o.peakMultiplier);
+  return { cacheHit, cacheMiss, output, peakMultiplier: Number.isFinite(mult) && mult >= 1 && mult <= 10 ? mult : 1 };
+}
+
+/** 严格解析单价：没填返回 null，不是非负数字返回 "bad"（"abc"、null 被 JSON 转来的空值都不能当成 0） */
+function priceNum(x: unknown): number | null | "bad" {
+  if (x === undefined || x === null || (typeof x === "string" && !x.trim())) return null;
+  const n = typeof x === "number" ? x : typeof x === "string" ? Number(x.trim()) : Number.NaN;
+  return Number.isFinite(n) && n >= 0 && n <= 100_000 ? Math.round(n * 10_000) / 10_000 : "bad";
+}
+
+/** 校验设置页提交的单价：输入（未命中）、输出必填；缓存命中不填时按未命中算；高峰倍数 1–10，不填为 1 */
+function parsePriceInput(name: string, v: unknown): ModelPrice {
+  const o = v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+  const bad = new Error(`「${name}」的单价不对：输入、输出单价都要填非负数字（元 / 百万 Token）`);
+  const cacheMiss = priceNum(o.cacheMiss);
+  const output = priceNum(o.output);
+  const cacheHit = priceNum(o.cacheHit);
+  const mult = priceNum(o.peakMultiplier);
+  if (cacheMiss === null || cacheMiss === "bad" || output === null || output === "bad" || cacheHit === "bad") throw bad;
+  if (mult === "bad" || (mult !== null && (mult < 1 || mult > 10))) throw new Error(`「${name}」的高峰倍数要在 1–10 之间`);
+  return { cacheHit: cacheHit ?? cacheMiss, cacheMiss, output, peakMultiplier: mult ?? 1 };
+}
+
+export function getAiPricing(): AiPricing {
+  const raw = getSetting<StoredPricing>("ai_pricing", {});
+  const custom: Record<string, ModelPrice> = {};
+  for (const [name, v] of Object.entries(raw.models ?? {})) {
+    const p = cleanPrice(v);
+    if (p) custom[name.toLowerCase()] = p;
+  }
+  const tool = (v: unknown, fallback: number) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : fallback);
+  return {
+    models: { ...BUILTIN_MODEL_PRICES, ...custom },
+    custom: Object.keys(custom),
+    search: tool(raw.search, BUILTIN_TOOL_PRICES.search),
+    fetch: tool(raw.fetch, BUILTIN_TOOL_PRICES.fetch),
+  };
+}
+
+/** 模型名不区分大小写；没有单价返回 null */
+export function priceOf(model: string, pricing: AiPricing = getAiPricing()): ModelPrice | null {
+  return pricing.models[model] ?? pricing.models[model.toLowerCase()] ?? null;
+}
+
+/**
+ * 改单价：models 里给某个模型传对象是设置，传 null 是删掉自定义（内置模型恢复默认）。
+ * search / fetch 是每千次的价格。
+ */
+export function updateAiPricing(patch: Record<string, unknown>): AiPricing {
+  const raw = getSetting<StoredPricing>("ai_pricing", {});
+  const models: Record<string, ModelPrice> = { ...(raw.models ?? {}) };
+  if (patch.models && typeof patch.models === "object") {
+    for (const [nameRaw, v] of Object.entries(patch.models as Record<string, unknown>)) {
+      const name = nameRaw.trim().toLowerCase().slice(0, 80);
+      if (!name) continue;
+      if (v === null) {
+        delete models[name];
+        continue;
+      }
+      models[name] = parsePriceInput(nameRaw, v);
+    }
+  }
+  const next: StoredPricing = { ...raw, models };
+  for (const k of ["search", "fetch"] as const) {
+    if (patch[k] === undefined) continue;
+    const n = priceNum(patch[k]);
+    if (n === null || n === "bad" || n > 10_000) throw new Error("联网搜索、正文兜底的单价要填非负数字（元 / 千次）");
+    next[k] = n;
+  }
+  setSetting("ai_pricing", next);
+  return getAiPricing();
 }
 
 /* ------------------------------------------------------------------ *

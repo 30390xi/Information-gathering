@@ -5,12 +5,14 @@ import type { Context, Hono } from "hono";
 import { authRequired, checkPassword, clientIp, createApiKey, deleteApiKey, endSession, isLoggedIn, listApiKeys, loginLimiter, revokeApiKey, startSession } from "../auth.ts";
 import { aiBlockReason, pendingAiCount, requeueMentions } from "../ai/sentiment.ts";
 import { testAi } from "../ai/client.ts";
+import { aiUsageStats } from "../ai/usage.ts";
 import {
   aiSettingsView,
   cookieStatus,
   getAiSettings,
   getBriefSchedule,
   getCollectSettings,
+  updateAiPricing,
   setCookie,
   updateAiSettings,
   updateBriefSchedule,
@@ -412,6 +414,16 @@ export function registerAdminRoutes(app: Hono): void {
   app.post("/api/settings/ai/test", async (c) => {
     try {
       return c.json(await testAi(getAiSettings()));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.get("/api/ai/usage", (c) => c.json(aiUsageStats(Number(c.req.query("days") ?? 7))));
+
+  app.put("/api/settings/ai-pricing", async (c) => {
+    try {
+      return c.json(updateAiPricing(await body(c)));
     } catch (err) {
       return fail(c, err);
     }

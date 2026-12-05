@@ -201,6 +201,24 @@ const MIGRATIONS: string[] = [
     updated_at       TEXT NOT NULL
   );
   `,
+  /* v4：AI 用量按天汇总（北京时间），用于「AI 消耗与成本」统计。
+     peak 区分 DeepSeek 的高峰时段（工作日 9–12、14–18 点，价格是空闲时段的 2 倍），费用在展示时按当前单价估算。
+     purpose：sentiment 研判 / brief 简报 / test 测试连接（按 Token 计费）；search 联网搜索 / fetch 正文兜底（按次计费，billable = 计费的成功调用）。 */ `
+  CREATE TABLE IF NOT EXISTS ai_usage (
+    day               TEXT NOT NULL,
+    peak              INTEGER NOT NULL DEFAULT 0,
+    purpose           TEXT NOT NULL,
+    model             TEXT NOT NULL,
+    calls             INTEGER NOT NULL DEFAULT 0,
+    failed            INTEGER NOT NULL DEFAULT 0,
+    items             INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+    cache_hit_tokens  INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    billable          INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, peak, purpose, model)
+  );
+  `,
 ];
 
 export function dbPath(): string {

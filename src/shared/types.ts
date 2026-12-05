@@ -585,3 +585,77 @@ export type BriefChannelView = {
   lastOk: boolean | null;
   lastError: string | null;
 };
+
+/* ------------------------------------------------------------------ *
+ * AI 消耗与成本
+ * ------------------------------------------------------------------ */
+
+/** sentiment 舆情研判、brief 简报撰写、test 测试连接按 Token 计费；search 联网搜索、fetch 正文兜底（DeepSeek）按次计费 */
+export type AiUsagePurpose = "sentiment" | "brief" | "test" | "search" | "fetch";
+export const AI_PURPOSE_TEXT: Record<AiUsagePurpose, string> = {
+  sentiment: "舆情研判",
+  brief: "简报撰写",
+  test: "测试连接",
+  search: "联网搜索",
+  fetch: "正文兜底",
+};
+export const TOOL_PURPOSES: AiUsagePurpose[] = ["search", "fetch"];
+
+/**
+ * 模型单价：元 / 百万 Token（空闲时段）。peakMultiplier = 高峰时段的倍数：
+ * DeepSeek 工作日（周一至周五）北京时间 9:00–12:00、14:00–18:00 为高峰，价格是空闲时段的 2 倍；没有分时计价的服务商填 1。
+ */
+export type ModelPrice = { cacheHit: number; cacheMiss: number; output: number; peakMultiplier: number };
+
+/** 内置参考单价：DeepSeek 官网价格页（2026-12 查阅），以官网为准；可以在设置页修改 */
+export const BUILTIN_MODEL_PRICES: Record<string, ModelPrice> = {
+  "deepseek-flash": { cacheHit: 0.02, cacheMiss: 1, output: 4, peakMultiplier: 2 },
+  // 旧名字仍可调用，按 Flash 计价
+  "deepseek-v4-flash": { cacheHit: 0.02, cacheMiss: 1, output: 4, peakMultiplier: 2 },
+  "deepseek-v4-pro": { cacheHit: 0.15, cacheMiss: 4.5, output: 13.5, peakMultiplier: 2 },
+};
+/** DeepSeek Search / Fetch API：元 / 千次（只有返回了结果的成功调用计费，不分时段） */
+export const BUILTIN_TOOL_PRICES = { search: 5, fetch: 5 };
+
+export type AiPricing = {
+  /** 生效的模型单价（内置 + 自定义，自定义优先） */
+  models: Record<string, ModelPrice>;
+  /** 哪些模型的单价是在设置页改过的 */
+  custom: string[];
+  search: number;
+  fetch: number;
+};
+
+export type AiUsageBucket = {
+  calls: number;
+  failed: number;
+  /** 研判的条数 */
+  items: number;
+  prompt: number;
+  cacheHit: number;
+  completion: number;
+  /** 其中高峰时段的 Token（输入 + 输出） */
+  peakTokens: number;
+  /** 按次计费的成功调用（联网搜索、正文兜底） */
+  billable: number;
+  /** 预估费用（元）；没有单价的模型不计入 */
+  cost: number;
+};
+
+export type AiUsageStats = {
+  days: number;
+  from: string;
+  to: string;
+  total: AiUsageBucket;
+  today: AiUsageBucket;
+  /** 每天一条（旧 → 新），没有用量的日子也在 */
+  daily: (AiUsageBucket & { day: string })[];
+  byPurpose: (AiUsageBucket & { purpose: AiUsagePurpose })[];
+  /** 按 Token 计费的调用，按模型分 */
+  byModel: (AiUsageBucket & { model: string; price: ModelPrice | null })[];
+  /** 按统计期的日均费用估算 30 天 */
+  monthly: number;
+  /** 用到了但没有单价的模型（这部分费用没算进去） */
+  missingPrice: string[];
+  pricing: AiPricing;
+};
