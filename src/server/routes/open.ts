@@ -6,6 +6,9 @@
  *
  * 增量同步：GET /open/v1/mentions?updated_since=<上次拿到的最大 updatedAt>
  * 按 updatedAt 升序返回；AI 研判完成或人工校正后 updatedAt 会更新，所以情感结论变化也能同步到。
+ *
+ * 舆情简报：GET /open/v1/briefs（列表）、/briefs/latest（最新一份）、/briefs/{id}（全文，format=markdown 返回 Markdown），
+ * POST /open/v1/briefs 按需生成（wait=true 时等生成完再返回）。限定了项目的密钥只能看到、生成这些项目的简报。
  */
 import type { Context, Hono } from "hono";
 import { apiLimiter, authenticateApiKey, principalCanSee, type ApiPrincipal, type ApiScope } from "../auth.ts";
@@ -16,10 +19,12 @@ import { getMentionDetail, listMentions, projectStats } from "../queries.ts";
 import { parseFilter } from "./admin.ts";
 import { openApiSpec } from "./openapi.ts";
 import { parseDate } from "../lib/normalize.ts";
-import { PLATFORM_LABEL, SENTIMENT_TEXT, isPlatform, type MentionView, type ProjectView } from "../../shared/types.ts";
+import { createBrief, parseBriefRequest, waitForBrief } from "../brief/service.ts";
+import { getBrief, latestBrief, listBriefs, toOpenBrief, toOpenBriefSummary, type BriefFilter } from "../brief/store.ts";
+import { PLATFORM_LABEL, SENTIMENT_TEXT, isPlatform, type BriefView, type MentionView, type ProjectView } from "../../shared/types.ts";
 import type { RawItem } from "../collect/types.ts";
 
-function err(c: Context, status: 400 | 401 | 403 | 404 | 429, code: string, message: string): Response {
+function err(c: Context, status: 400 | 401 | 403 | 404 | 409 | 429, code: string, message: string): Response {
   return c.json({ error: { code, message } }, status);
 }
 
@@ -190,6 +195,82 @@ export function registerOpenRoutes(app: Hono): void {
     const id = Number(c.req.param("id"));
     if (!getProject(id) || !principalCanSee(principal(c), id)) return err(c, 404, "not_found", "项目不存在");
     return c.json({ data: projectStats(id, num(c.req.query("days"), 30)) });
+  });
+
+  /* ---------- 舆情简报 ---------- */
+  const canSeeBrief = (p: ApiPrincipal, v: BriefView) => !p.projectIds || (v.scope === "project" && v.projectId !== null && p.projectIds.includes(v.projectId));
+
+  /** 列表与「最新一份」共用的筛选：project_id、scope（all 汇总 / project 项目）、period（daily / weekly） */
+  const briefFilter = (c: Context): BriefFilter | Response => {
+    const p = principal(c);
+    const projectId = Number(c.req.query("project_id") ?? c.req.query("projectId") ?? 0) || null;
+    if (projectId && !principalCanSee(p, projectId)) return err(c, 404, "not_found", "项目不存在");
+    const scope = c.req.query("scope");
+    const period = c.req.query("period");
+    return {
+      projectId,
+      projectIds: p.projectIds,
+      scope: scope === "all" || scope === "project" ? scope : undefined,
+      period: period === "daily" || period === "weekly" ? period : undefined,
+    };
+  };
+
+  const briefBody = (c: Context, v: BriefView) => {
+    const format = c.req.query("format");
+    if (format === "markdown" || format === "md") return c.body(v.markdown, 200, { "content-type": "text/markdown; charset=utf-8" });
+    if (format === "text") return c.body(v.text, 200, { "content-type": "text/plain; charset=utf-8" });
+    return c.json({ data: toOpenBrief(v) });
+  };
+
+  app.get("/open/v1/briefs", (c) => {
+    const denied = requireScope(c, "read");
+    if (denied) return denied;
+    const f = briefFilter(c);
+    if (f instanceof Response) return f;
+    const r = listBriefs(f, num(c.req.query("page"), 1), Math.min(num(c.req.query("page_size") ?? c.req.query("pageSize"), 20), 100));
+    return c.json({ data: r.items.map(toOpenBriefSummary), total: r.total, page: r.page, pageSize: r.pageSize });
+  });
+
+  // 固定路径要在 /open/v1/briefs/:id 之前注册
+  app.get("/open/v1/briefs/latest", (c) => {
+    const denied = requireScope(c, "read");
+    if (denied) return denied;
+    const f = briefFilter(c);
+    if (f instanceof Response) return f;
+    const v = latestBrief(f);
+    return v ? briefBody(c, v) : err(c, 404, "not_found", "还没有符合条件的简报");
+  });
+
+  app.get("/open/v1/briefs/:id", (c) => {
+    const denied = requireScope(c, "read");
+    if (denied) return denied;
+    const v = getBrief(Number(c.req.param("id")));
+    if (!v || !canSeeBrief(principal(c), v)) return err(c, 404, "not_found", "简报不存在");
+    return briefBody(c, v);
+  });
+
+  app.post("/open/v1/briefs", async (c) => {
+    const denied = requireScope(c, "read");
+    if (denied) return denied;
+    const p = principal(c);
+    // 生成要调大模型，单独限流
+    const wait = apiLimiter.take(`brief:${p.id}`, 10, 60_000);
+    if (wait) {
+      c.header("Retry-After", String(wait));
+      return err(c, 429, "rate_limited", `生成过于频繁，请 ${wait} 秒后重试`);
+    }
+    const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    try {
+      const req = parseBriefRequest(b ?? {}, "api");
+      if (req.projectId && !principalCanSee(p, req.projectId)) return err(c, 404, "not_found", "项目不存在");
+      if (req.scope === "all" && p.projectIds) return err(c, 403, "forbidden", "该密钥限定了项目，不能生成全部项目的汇总简报，请传 projectId");
+      const created = createBrief(req);
+      const shouldWait = b?.wait === true || c.req.query("wait") === "1" || c.req.query("wait") === "true";
+      const v = (shouldWait ? await waitForBrief(created.id, 120_000) : null) ?? created;
+      return c.json({ data: toOpenBrief(v) }, v.status === "generating" ? 202 : 200);
+    } catch (e) {
+      return err(c, 400, "bad_request", e instanceof Error ? e.message : String(e));
+    }
   });
 
   app.post("/open/v1/ingest", async (c) => {

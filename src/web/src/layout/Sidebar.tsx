@@ -85,7 +85,7 @@ export function Sidebar({
     <>
       <aside
         aria-label="主菜单"
-        className={cx("sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-sb-line bg-sb text-sb-text transition-[width] duration-200 lg:flex", collapsed ? "w-14" : "w-56")}
+        className={cx("sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-sb-line bg-sb text-sb-text transition-[width] duration-200 lg:flex print:!hidden", collapsed ? "w-14" : "w-56")}
       >
         <Brand collapsed={collapsed} />
         <nav className="flex-1 overflow-x-hidden overflow-y-auto py-1">{collapsed ? <Rail nodes={menu} {...tree} /> : <Tree nodes={menu} depth={0} {...tree} />}</nav>

@@ -24,7 +24,7 @@ export function Navbar({
   authRequired: boolean;
 }) {
   return (
-    <header className="sticky top-0 z-20 flex h-13 shrink-0 items-center gap-1 border-b border-line bg-panel px-2 md:px-3">
+    <header className="sticky top-0 z-20 flex h-13 shrink-0 items-center gap-1 border-b border-line bg-panel px-2 md:px-3 print:hidden">
       <button type="button" className={`${iconBtn} hidden lg:grid`} aria-label={collapsed ? "展开菜单" : "收起菜单"} title={collapsed ? "展开菜单" : "收起菜单"} onClick={onToggleCollapsed}>
         {collapsed ? <PanelLeftOpen className="size-[18px]" aria-hidden /> : <PanelLeftClose className="size-[18px]" aria-hidden />}
       </button>

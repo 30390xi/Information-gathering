@@ -19,6 +19,7 @@ import { SourceEditor } from "./pages/SourceEditor.tsx";
 import { RunsPage } from "./pages/Runs.tsx";
 import { ApiPage } from "./pages/ApiPage.tsx";
 import { SettingsPage } from "./pages/Settings.tsx";
+import { BriefDetail, BriefsPage } from "./pages/Briefs.tsx";
 
 type ProjectsCtx = { projects: ProjectView[]; reload: () => Promise<void>; loading: boolean };
 const ProjectsContext = createContext<ProjectsCtx>({ projects: [], reload: async () => undefined, loading: true });
@@ -76,7 +77,7 @@ function Shell({ authRequired }: { authRequired: boolean }) {
         <Sidebar menu={menu} activeKey={activeKey} collapsed={collapsed} mobileOpen={mobileOpen} onCloseMobile={() => setMobileOpen(false)} />
         <div className="flex min-w-0 flex-1 flex-col">
           <Navbar crumbs={crumbs} collapsed={collapsed} onToggleCollapsed={() => setCollapsed((c) => !c)} onOpenMobile={() => setMobileOpen(true)} authRequired={authRequired} />
-          <main className="min-w-0 flex-1 px-4 py-5 md:px-6">
+          <main className="min-w-0 flex-1 px-4 py-5 md:px-6 print:p-0">
             <Page route={route} query={query} />
           </main>
         </div>
@@ -96,10 +97,12 @@ function breadcrumbs(menu: MenuNode[], route: Route, projects: ProjectView[]): C
       const p = projects.find((x) => x.id === route.id);
       trail.push({ title: "舆情监测" }, { title: "监测项目" }, { title: p?.name ?? `项目 ${route.id}`, href: `#/p/${route.id}` });
     }
-    const tab = route.name === "projectEdit" ? "项目设置" : route.tab === "results" ? "采集结果" : route.tab === "runs" ? "采集记录" : null;
+    const tab =
+      route.name === "projectEdit" ? "项目设置" : route.tab === "results" ? "采集结果" : route.tab === "runs" ? "采集记录" : route.tab === "briefs" ? "舆情简报" : null;
     if (tab) extra.push({ title: tab });
   }
   if (route.name === "sourceEdit") extra.push({ title: "编辑信息源" });
+  if (route.name === "brief") extra.push({ title: "简报详情" });
   return [home, ...trail, ...extra];
 }
 
@@ -133,6 +136,10 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }) {
       );
     case "runs":
       return <RunsPage />;
+    case "briefs":
+      return <BriefsPage />;
+    case "brief":
+      return <BriefDetail key={route.id} id={route.id} />;
     case "sources":
       return <SourcesPage />;
     case "sourceNew":

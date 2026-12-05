@@ -258,3 +258,52 @@
     word-break: break-word;
   }
 }
+
+/*
+ * 打印（简报「导出 PDF」走浏览器的打印 → 另存为 PDF）：一律用浅色、白底，保留图表的颜色，A4 纸边距。
+ * 菜单、顶栏、按钮在组件上用 print:hidden 去掉。放在文件最后，覆盖深色主题的变量。
+ */
+@media print {
+  :root,
+  :root[data-theme="dark"],
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: light;
+    --c-page: #ffffff;
+    --c-panel: #ffffff;
+    --c-sunken: #f8fafc;
+    --c-line: #e2e8f0;
+    --c-line-strong: #cbd5e1;
+    --c-ink: #0f172a;
+    --c-ink-2: #475569;
+    --c-ink-3: #64748b;
+    --c-sign: #0f172a;
+    --c-sign-2: #1e293b;
+    --c-sign-wash: #e0f2fe;
+    --c-btn: #0369a1;
+    --c-btn-2: #0284c7;
+    --c-btn-ink: #ffffff;
+    --c-pos: #1d7fb3;
+    --c-neu: #94a3b8;
+    --c-neg: #d9442f;
+    --c-pend: #cbd5e1;
+    --c-bar: #94a3b8;
+    --c-grid: #e2e8f0;
+    --c-axis: #cbd5e1;
+    --c-ok: #0a8a1f;
+  }
+
+  @page {
+    size: A4;
+    margin: 14mm 12mm;
+  }
+
+  body {
+    background: #ffffff;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  a {
+    text-decoration: none;
+  }
+}

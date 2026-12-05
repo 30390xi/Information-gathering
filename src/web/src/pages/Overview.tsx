@@ -1,13 +1,16 @@
-import { CircleAlert, ExternalLink, Plus } from "lucide-react";
+import { useState } from "react";
+import { CircleAlert, ExternalLink, FileText, Plus } from "lucide-react";
 import type { OverviewResponse, ProjectView } from "../../../shared/types.ts";
 import { useApi } from "../lib/hooks.ts";
 import { fmtAgo, fmtNum, fmtTime, todayLabel } from "../lib/format.ts";
 import { navigate } from "../lib/router.ts";
 import { Waveform } from "../charts.tsx";
 import { Button, ErrorNote, Panel, RiskTag, Spinner, StatusMark, STATUS_META, ToneSwatch, cx, projectStatus, toneOf, ScoreTile, type ProjectStatus } from "../ui.tsx";
+import { GenerateBriefDialog, LatestBriefPanel } from "./Briefs.tsx";
 
 export function Overview() {
   const { data, error, reload } = useApi<OverviewResponse>("/api/overview", { refreshMs: 30_000 });
+  const [briefOpen, setBriefOpen] = useState(false);
   if (!data) return error ? <ErrorNote message={error} onRetry={() => void reload()} /> : <Spinner />;
   if (!data.projects.length) return <FirstRun ai={data.health.aiReady} />;
 
@@ -22,8 +25,15 @@ export function Overview() {
   return (
     <div className="max-w-[1360px]">
       <header className="mb-6">
-        <p className="text-[13px] text-ink-3">{todayLabel()}</p>
-        <h1 className="mt-1 mb-2 text-[26px] leading-snug font-bold">总览</h1>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-[13px] text-ink-3">{todayLabel()}</p>
+            <h1 className="mt-1 mb-2 text-[26px] leading-snug font-bold">总览</h1>
+          </div>
+          <Button icon={<FileText className="size-4" aria-hidden />} onClick={() => setBriefOpen(true)}>
+            生成简报
+          </Button>
+        </div>
         <p className="max-w-[48em] text-[16px] leading-relaxed text-ink-2">
           过去 24 小时新增 <Strong>{fmtNum(t.last24h)}</Strong> 条舆情，其中差评 <Strong tone={t.negative24h ? "neg" : undefined}>{fmtNum(t.negative24h)}</Strong> 条。
           {attention ? (
@@ -70,6 +80,7 @@ export function Overview() {
         </div>
 
         <aside className="space-y-6">
+          <LatestBriefPanel />
           <Panel title="最新差评" bodyClass="p-0">
             {data.latestNegative.length ? (
               <ul className="list-none divide-y divide-line p-0">
@@ -99,6 +110,7 @@ export function Overview() {
           <Health data={data} />
         </aside>
       </div>
+      <GenerateBriefDialog open={briefOpen} onClose={() => setBriefOpen(false)} projectId={null} />
     </div>
   );
 }

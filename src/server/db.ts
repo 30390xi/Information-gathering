@@ -156,6 +156,51 @@ const MIGRATIONS: string[] = [
   CREATE INDEX IF NOT EXISTS idx_items_run ON items(run_id);
   CREATE INDEX IF NOT EXISTS idx_mentions_run ON mentions(run_id);
   `,
+  /* v3：舆情简报（日报 / 周报）与推送渠道（企业微信、钉钉、飞书群机器人，自定义 Webhook）。
+     scope = all 是全部项目的汇总简报（project_id 为空）；项目简报随项目一起删除。
+     content 存统计与 AI 研判结果（JSON），markdown / text 是生成时渲染好的全文与纯文本，接口和推送直接用。 */ `
+  CREATE TABLE IF NOT EXISTS briefs (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope        TEXT NOT NULL DEFAULT 'all',
+    project_id   INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+    period       TEXT NOT NULL DEFAULT 'daily',
+    end_day      TEXT NOT NULL,
+    window_start TEXT NOT NULL,
+    window_end   TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'generating',
+    trigger      TEXT NOT NULL DEFAULT 'manual',
+    auto_push    INTEGER NOT NULL DEFAULT 0,
+    content      TEXT,
+    markdown     TEXT NOT NULL DEFAULT '',
+    text         TEXT NOT NULL DEFAULT '',
+    ai_model     TEXT,
+    error        TEXT,
+    push_log     TEXT NOT NULL DEFAULT '[]',
+    created_at   TEXT NOT NULL,
+    finished_at  TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_briefs_time ON briefs(id DESC);
+  CREATE INDEX IF NOT EXISTS idx_briefs_project ON briefs(project_id, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_briefs_slot ON briefs(scope, project_id, period, end_day, trigger);
+
+  CREATE TABLE IF NOT EXISTS brief_channels (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    name             TEXT NOT NULL,
+    type             TEXT NOT NULL,
+    url_enc          TEXT NOT NULL,
+    secret_enc       TEXT NOT NULL DEFAULT '',
+    enabled          INTEGER NOT NULL DEFAULT 1,
+    periods          TEXT NOT NULL DEFAULT '["daily","weekly"]',
+    include_overview INTEGER NOT NULL DEFAULT 1,
+    project_filter   TEXT NOT NULL DEFAULT '"none"',
+    last_at          TEXT,
+    last_ok          INTEGER,
+    last_error       TEXT,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
+  );
+  `,
 ];
 
 export function dbPath(): string {

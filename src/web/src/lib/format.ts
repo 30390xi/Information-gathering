@@ -86,3 +86,30 @@ export function todayLabel(): string {
   const wd = new Intl.DateTimeFormat("zh-CN", { timeZone: TZ, weekday: "long" }).format(d);
   return `${Number(p.month)}月${Number(p.day)}日 ${wd}`;
 }
+
+/** 北京时间的「15:20」 */
+export function fmtClock(iso: string): string {
+  const p = parts(new Date(iso));
+  return `${p.hour}:${p.minute}`;
+}
+
+/** 「2026-12-04」→「12月4日」（不是今年的带年份） */
+export function fmtDayCn(day: string): string {
+  const [y, m, d] = day.split("-");
+  return `${y !== parts(new Date()).year ? `${y}年` : ""}${Number(m)}月${Number(d)}日`;
+}
+
+/** 北京时间的日期往前 / 往后挪几天（YYYY-MM-DD） */
+export function shiftDay(day: string, n: number): string {
+  return fmtDate(new Date(Date.parse(`${day}T12:00:00+08:00`) + n * 86_400_000).toISOString());
+}
+
+/** 北京时间今天（YYYY-MM-DD） */
+export function todayDay(): string {
+  return fmtDate(new Date().toISOString());
+}
+
+/** 星期几：1 = 周一 … 7 = 周日 */
+export function weekdayOf(day: string): number {
+  return new Date(`${day}T12:00:00+08:00`).getUTCDay() || 7;
+}

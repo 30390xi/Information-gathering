@@ -431,3 +431,157 @@ export type ApiKeyView = {
   lastUsedAt: string | null;
   revokedAt: string | null;
 };
+
+/* ------------------------------------------------------------------ *
+ * 舆情简报（日报 / 周报）与推送
+ * ------------------------------------------------------------------ */
+
+export type BriefPeriod = "daily" | "weekly";
+export const BRIEF_PERIOD_TEXT: Record<BriefPeriod, string> = { daily: "日报", weekly: "周报" };
+
+/** all = 全部项目的汇总简报；project = 单个项目的简报 */
+export type BriefScope = "all" | "project";
+export type BriefStatus = "generating" | "ready" | "failed";
+export type BriefTrigger = "manual" | "schedule" | "api";
+export const BRIEF_TRIGGER_TEXT: Record<BriefTrigger, string> = { manual: "手动", schedule: "定时", api: "接口" };
+
+export type BriefCounts = {
+  /** 声量：相关舆情条数（不含判为不相关的和已删除的） */
+  total: number;
+  positive: number;
+  neutral: number;
+  negative: number;
+  /** 还没有情感结论的（等待 AI 研判） */
+  pending: number;
+  highRisk: number;
+  mediumRisk: number;
+  avgScore: number | null;
+};
+
+/** 简报里引用的原文 */
+export type BriefRef = {
+  mentionId: number;
+  projectId: number;
+  projectName: string;
+  title: string;
+  url: string;
+  source: string;
+  platform: Platform;
+  publishedAt: string;
+};
+
+export type BriefEvent = {
+  title: string;
+  projectName: string | null;
+  summary: string;
+  level: Exclude<Risk, "none">;
+  suggestion: string;
+  /** 涉及的负面内容条数（含转载） */
+  count: number;
+  refs: BriefRef[];
+};
+
+/** 高频槽点：差评按类别归类 */
+export type BriefComplaint = {
+  category: string;
+  count: number;
+  /** 上一期同类差评条数 */
+  previous: number;
+  /** 占本期差评的比例（0–1） */
+  share: number;
+  /** 游客具体在抱怨什么（AI 概括；规则生成时取一条典型内容的摘要） */
+  points: string;
+  refs: BriefRef[];
+};
+
+export type BriefProjectRow = { projectId: number; name: string; current: BriefCounts; previous: BriefCounts };
+
+export type BriefContent = {
+  /** 「前一日」「前一周」「前一日同时段」 */
+  compareText: string;
+  current: BriefCounts;
+  previous: BriefCounts;
+  /** 周报的每日分布（日报为空） */
+  daily: DailyBucket[];
+  platforms: { platform: Platform; count: number; negative: number }[];
+  /** 汇总简报：各项目（景区）的声量与变化；项目简报为空 */
+  projects: BriefProjectRow[];
+  headline: string;
+  overview: string;
+  events: BriefEvent[];
+  complaints: BriefComplaint[];
+  suggestions: string[];
+  /** ai = 大模型撰写；rule = 没配 AI 或调用失败时按规则生成 */
+  writer: "ai" | "rule";
+  aiError: string | null;
+};
+
+export type BriefPushResult = { channelId: number; channelName: string; ok: boolean; error: string | null; at: string };
+
+export type BriefView = {
+  id: number;
+  scope: BriefScope;
+  projectId: number | null;
+  projectName: string | null;
+  period: BriefPeriod;
+  /** 统计的最后一天（北京时间 YYYY-MM-DD） */
+  endDay: string;
+  windowStart: string;
+  windowEnd: string;
+  /** 统计区间还没结束（例如「今天截至现在」） */
+  partial: boolean;
+  title: string;
+  status: BriefStatus;
+  trigger: BriefTrigger;
+  createdAt: string;
+  finishedAt: string | null;
+  error: string | null;
+  aiModel: string | null;
+  pushLog: BriefPushResult[];
+  content: BriefContent | null;
+  markdown: string;
+  /** 纯文本版：粘贴到微信、短信等不支持 Markdown 的地方 */
+  text: string;
+};
+
+/** 简报列表的一行（不带全文） */
+export type BriefSummary = Omit<BriefView, "content" | "markdown" | "text"> & { headline: string | null; current: BriefCounts | null; previous: BriefCounts | null };
+
+export type BriefSchedule = {
+  daily: { enabled: boolean; hour: number };
+  /** weekday：1 = 周一 … 7 = 周日 */
+  weekly: { enabled: boolean; weekday: number; hour: number };
+  /** 定时生成全部项目的汇总简报 */
+  overview: boolean;
+  /** 定时为每个启用的项目各生成一份 */
+  projects: boolean;
+  /** 推送消息里「查看完整简报」的链接前缀，例如 http://10.0.0.8:8788；留空则不带链接 */
+  siteUrl: string;
+};
+
+export type BriefChannelType = "wecom" | "dingtalk" | "feishu" | "webhook";
+export const BRIEF_CHANNEL_TEXT: Record<BriefChannelType, string> = {
+  wecom: "企业微信群机器人",
+  dingtalk: "钉钉群机器人",
+  feishu: "飞书群机器人",
+  webhook: "自定义 Webhook",
+};
+
+/** 推哪些项目的简报：none 不推项目简报；all 全部项目；数组 = 指定项目 */
+export type BriefProjectFilter = "none" | "all" | number[];
+
+export type BriefChannelView = {
+  id: number;
+  name: string;
+  type: BriefChannelType;
+  urlMasked: string;
+  hasSecret: boolean;
+  enabled: boolean;
+  periods: BriefPeriod[];
+  /** 是否推送全部项目的汇总简报 */
+  includeOverview: boolean;
+  projects: BriefProjectFilter;
+  lastAt: string | null;
+  lastOk: boolean | null;
+  lastError: string | null;
+};

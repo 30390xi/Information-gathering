@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, LoaderCircle, Play, Search } from "lucide-react";
+import { Download, FileText, LoaderCircle, Play, Search } from "lucide-react";
 import type { MentionView, Paged, ProjectStats, ProjectView, SentimentLabel, SourceView } from "../../../shared/types.ts";
 import { PLATFORM_LABEL, PLATFORMS } from "../../../shared/types.ts";
 import { api, qs } from "../lib/api.ts";
@@ -11,6 +11,7 @@ import { MentionDrawer, MentionRow } from "../components/Mentions.tsx";
 import { Button, Empty, ErrorNote, Pager, Panel, Segmented, Spinner, StatusMark, Toggle, cx, projectStatus, useToast, type Tone } from "../ui.tsx";
 import { ResultsManager } from "./Results.tsx";
 import { RunsPage } from "./Runs.tsx";
+import { BriefsPage, GenerateBriefDialog } from "./Briefs.tsx";
 import { useProjects } from "../App.tsx";
 
 const RANGES = [
@@ -48,6 +49,7 @@ const TABS: { key: ProjectTab | "edit"; label: string; path: (id: number) => str
   { key: "board", label: "舆情看板", path: (id) => `/p/${id}` },
   { key: "results", label: "采集结果", path: (id) => `/p/${id}/results` },
   { key: "runs", label: "采集记录", path: (id) => `/p/${id}/runs` },
+  { key: "briefs", label: "舆情简报", path: (id) => `/p/${id}/briefs` },
   { key: "edit", label: "项目设置", path: (id) => `/p/${id}/edit` },
 ];
 
@@ -69,6 +71,7 @@ export function ProjectPage({ id, tab, query }: { id: number; tab: ProjectTab; q
       {tab === "board" && <ProjectBoard p={p} query={query} />}
       {tab === "results" && <ResultsManager projectId={id} query={query} />}
       {tab === "runs" && <RunsPage projectId={id} />}
+      {tab === "briefs" && <BriefsPage projectId={id} />}
     </div>
   );
 }
@@ -77,6 +80,7 @@ export function ProjectPage({ id, tab, query }: { id: number; tab: ProjectTab; q
 export function ProjectHeader({ project: p, tab, onChanged }: { project: ProjectView; tab: ProjectTab | "edit"; onChanged: () => void }) {
   const toast = useToast();
   const { reload: reloadProjects } = useProjects();
+  const [briefOpen, setBriefOpen] = useState(false);
   const runNow = async () => {
     try {
       await api.post(`/api/projects/${p.id}/run`);
@@ -113,10 +117,16 @@ export function ProjectHeader({ project: p, tab, onChanged }: { project: Project
             {p.lastStatus === "partial" && p.lastError && <span className="text-ink-2">（部分源失败：{p.lastError}）</span>}
           </p>
         </div>
-        <Button variant="primary" busy={p.running} icon={<Play className="size-4" aria-hidden />} onClick={() => void runNow()}>
-          {p.running ? "采集中" : "立即采集"}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button icon={<FileText className="size-4" aria-hidden />} onClick={() => setBriefOpen(true)}>
+            生成简报
+          </Button>
+          <Button variant="primary" busy={p.running} icon={<Play className="size-4" aria-hidden />} onClick={() => void runNow()}>
+            {p.running ? "采集中" : "立即采集"}
+          </Button>
+        </div>
       </header>
+      <GenerateBriefDialog open={briefOpen} onClose={() => setBriefOpen(false)} projectId={p.id} />
       <nav aria-label="项目页面" className="mb-5 flex gap-1 overflow-x-auto border-b border-line">
         {TABS.map((t) => {
           const on = t.key === tab;

@@ -315,7 +315,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 z-50 flex flex-col gap-2">
+      <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 z-50 flex flex-col gap-2 print:hidden">
         {items.map((t) => (
           <div key={t.id} className="anim-fade pointer-events-auto flex max-w-sm items-start gap-2 rounded-md border border-line bg-panel px-3.5 py-2.5 text-sm shadow-lg">
             {t.kind === "ok" ? <CircleCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden /> : <TriangleAlert className="mt-0.5 size-4 shrink-0 text-high" aria-hidden />}

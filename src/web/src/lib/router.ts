@@ -3,19 +3,20 @@
  *
  *   #/                      首页
  *   #/projects              项目管理
- *   #/p/3                   项目看板        #/p/3/results 项目采集结果   #/p/3/runs 项目采集记录   #/p/3/edit 项目设置
+ *   #/p/3                   项目看板        #/p/3/results 项目采集结果   #/p/3/runs 项目采集记录   #/p/3/briefs 项目简报   #/p/3/edit 项目设置
  *   #/new                   新建项目
  *   #/results               采集结果（全部项目）
  *   #/items                 内容库
  *   #/runs                  采集记录
+ *   #/briefs  #/briefs/:id  舆情简报列表、简报详情
  *   #/sources  #/sources/new  #/sources/:id
  *   #/api                   开放接口
- *   #/settings/ai|collect|accounts|collector
+ *   #/settings/ai|collect|accounts|collector|brief
  */
 import { useEffect, useRef, useState } from "react";
 
-export type SettingsSection = "ai" | "collect" | "accounts" | "collector";
-export type ProjectTab = "board" | "results" | "runs";
+export type SettingsSection = "ai" | "collect" | "accounts" | "collector" | "brief";
+export type ProjectTab = "board" | "results" | "runs" | "briefs";
 
 export type Route =
   | { name: "overview" }
@@ -26,13 +27,15 @@ export type Route =
   | { name: "results" }
   | { name: "items" }
   | { name: "runs" }
+  | { name: "briefs" }
+  | { name: "brief"; id: number }
   | { name: "sources" }
   | { name: "sourceNew" }
   | { name: "sourceEdit"; id: string }
   | { name: "api" }
   | { name: "settings"; section: SettingsSection };
 
-const SECTIONS: SettingsSection[] = ["ai", "collect", "accounts", "collector"];
+const SECTIONS: SettingsSection[] = ["ai", "collect", "accounts", "collector", "brief"];
 
 export function parseHash(hash: string): { route: Route; query: URLSearchParams } {
   const raw = hash.replace(/^#/, "") || "/";
@@ -45,7 +48,7 @@ export function parseHash(hash: string): { route: Route; query: URLSearchParams 
     if (a === "p" && b && /^\d+$/.test(b)) {
       const id = Number(b);
       if (c === "edit") return { name: "projectEdit", id };
-      if (c === "results" || c === "runs") return { name: "project", id, tab: c };
+      if (c === "results" || c === "runs" || c === "briefs") return { name: "project", id, tab: c };
       return { name: "project", id, tab: "board" };
     }
     if (a === "projects") return { name: "projects" };
@@ -53,6 +56,7 @@ export function parseHash(hash: string): { route: Route; query: URLSearchParams 
     if (a === "results") return { name: "results" };
     if (a === "items") return { name: "items" };
     if (a === "runs") return { name: "runs" };
+    if (a === "briefs") return b && /^\d+$/.test(b) ? { name: "brief", id: Number(b) } : { name: "briefs" };
     if (a === "sources") {
       if (b === "new") return { name: "sourceNew" };
       if (b) return { name: "sourceEdit", id: decodeURIComponent(b) };
@@ -79,6 +83,8 @@ export function menuKeyOf(route: Route): string {
       return "sources";
     case "sourceNew":
       return "source-new";
+    case "brief":
+      return "briefs";
     case "settings":
       return `settings-${route.section}`;
     default:

@@ -6,6 +6,7 @@ import {
   Bot,
   ClipboardList,
   Database,
+  FileText,
   FolderKanban,
   History,
   House,
@@ -18,6 +19,7 @@ import {
   Plus,
   Radar,
   Rss,
+  Send,
   Settings,
   SlidersHorizontal,
 } from "lucide-react";
@@ -59,6 +61,7 @@ export function buildMenu(projects: ProjectView[]): MenuNode[] {
       children: [
         { key: "monitor-projects", title: "监测项目", icon: FolderKanban, children: [...projectNodes, { key: "project-new", title: "新建项目", icon: Plus, path: "/new" }] },
         { key: "projects", title: "项目管理", icon: ListChecks, path: "/projects" },
+        { key: "briefs", title: "舆情简报", icon: FileText, path: "/briefs" },
       ],
     },
     {
@@ -89,6 +92,7 @@ export function buildMenu(projects: ProjectView[]): MenuNode[] {
         { key: "settings-collect", title: "采集与保留", icon: SlidersHorizontal, path: "/settings/collect" },
         { key: "settings-accounts", title: "平台账号", icon: KeyRound, path: "/settings/accounts" },
         { key: "settings-collector", title: "本机采集器", icon: Monitor, path: "/settings/collector" },
+        { key: "settings-brief", title: "简报推送", icon: Send, path: "/settings/brief" },
         { key: "api", title: "开放接口", icon: Plug, path: "/api" },
       ],
     },

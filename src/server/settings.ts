@@ -5,7 +5,7 @@
 import { config } from "./config.ts";
 import { get, getSetting, setSetting } from "./db.ts";
 import { decryptSecret, encryptSecret, maskSecret } from "./lib/crypto.ts";
-import { AI_PRESETS, type AiSettingsView, type CollectSettings } from "../shared/types.ts";
+import { AI_PRESETS, type AiSettingsView, type BriefSchedule, type CollectSettings } from "../shared/types.ts";
 
 /* ------------------------------------------------------------------ *
  * AI
@@ -188,6 +188,62 @@ export function updateCollectSettings(patch: Partial<CollectSettings>): CollectS
   const next = { ...getCollectSettings(), ...patch };
   setSetting("collect", next);
   return getCollectSettings();
+}
+
+/* ------------------------------------------------------------------ *
+ * 舆情简报：定时生成（北京时间）
+ * ------------------------------------------------------------------ */
+
+/** 默认每天 8 点出前一天的汇总日报、周一 9 点出上周的周报；没配推送渠道时只生成不推送 */
+export const DEFAULT_BRIEF_SCHEDULE: BriefSchedule = {
+  daily: { enabled: true, hour: 8 },
+  weekly: { enabled: true, weekday: 1, hour: 9 },
+  overview: true,
+  projects: false,
+  siteUrl: "",
+};
+
+const intIn = (v: unknown, fallback: number, min: number, max: number) => Math.round(clampNum(v, fallback, min, max));
+
+export function getBriefSchedule(): BriefSchedule {
+  const raw = getSetting<Partial<BriefSchedule>>("brief", {});
+  const d = DEFAULT_BRIEF_SCHEDULE;
+  return {
+    daily: { enabled: typeof raw.daily?.enabled === "boolean" ? raw.daily.enabled : d.daily.enabled, hour: intIn(raw.daily?.hour, d.daily.hour, 0, 23) },
+    weekly: {
+      enabled: typeof raw.weekly?.enabled === "boolean" ? raw.weekly.enabled : d.weekly.enabled,
+      weekday: intIn(raw.weekly?.weekday, d.weekly.weekday, 1, 7),
+      hour: intIn(raw.weekly?.hour, d.weekly.hour, 0, 23),
+    },
+    overview: typeof raw.overview === "boolean" ? raw.overview : d.overview,
+    projects: typeof raw.projects === "boolean" ? raw.projects : d.projects,
+    siteUrl: typeof raw.siteUrl === "string" ? raw.siteUrl : d.siteUrl,
+  };
+}
+
+export function updateBriefSchedule(patch: Record<string, unknown>): BriefSchedule {
+  const cur = getBriefSchedule();
+  const next: BriefSchedule = { ...cur, daily: { ...cur.daily }, weekly: { ...cur.weekly } };
+  const daily = patch.daily && typeof patch.daily === "object" ? (patch.daily as Record<string, unknown>) : null;
+  if (daily) {
+    if (daily.enabled !== undefined) next.daily.enabled = Boolean(daily.enabled);
+    if (daily.hour !== undefined) next.daily.hour = intIn(daily.hour, cur.daily.hour, 0, 23);
+  }
+  const weekly = patch.weekly && typeof patch.weekly === "object" ? (patch.weekly as Record<string, unknown>) : null;
+  if (weekly) {
+    if (weekly.enabled !== undefined) next.weekly.enabled = Boolean(weekly.enabled);
+    if (weekly.weekday !== undefined) next.weekly.weekday = intIn(weekly.weekday, cur.weekly.weekday, 1, 7);
+    if (weekly.hour !== undefined) next.weekly.hour = intIn(weekly.hour, cur.weekly.hour, 0, 23);
+  }
+  if (patch.overview !== undefined) next.overview = Boolean(patch.overview);
+  if (patch.projects !== undefined) next.projects = Boolean(patch.projects);
+  if (typeof patch.siteUrl === "string") {
+    const url = patch.siteUrl.trim().replace(/#.*$/, "").replace(/\/+$/, "");
+    if (url && !/^https?:\/\/[^\s/]+/i.test(url)) throw new Error("系统访问地址要以 http:// 或 https:// 开头，例如 http://10.0.0.8:8788");
+    next.siteUrl = url;
+  }
+  setSetting("brief", next);
+  return getBriefSchedule();
 }
 
 /* ------------------------------------------------------------------ *

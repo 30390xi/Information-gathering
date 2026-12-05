@@ -1,6 +1,6 @@
 # 开放接口
 
-给自家平台调用：读取项目、舆情、统计，或把采购的数据推送进来。
+给自家平台调用：读取项目、舆情、统计和舆情简报，或把采购的数据推送进来。
 
 - 地址：`http://服务器:8788/open/v1`
 - 鉴权：请求头 `Authorization: Bearer <API Key>`（也可以用 `X-API-Key: <API Key>`）。密钥在后台「开放接口」页创建，只在创建时显示一次。
@@ -147,6 +147,112 @@
 AI 研判完成、人工校正分数或备注、在后台删除或恢复时，记录的 `updatedAt` 都会更新；只改已读状态不会。
 
 带 `updated_since` 时默认返回**所有**变化，包括被判为不相关（`relevant: false`）和被删除（`deleted: true`）的记录，方便调用方把本地记录同步删掉；如果只想要相关的，显式加 `relevance=relevant`。
+
+## 舆情简报
+
+日报、周报：按日 / 按周汇总声量变化、核心负面事件 Top 3、高频槽点（排队、票务、服务……）和应对建议。后台按设置定时生成（默认每天 8 点出前一天的汇总日报、每周一 9 点出上周的周报），也可以通过接口按需生成。
+
+统计按内容发布时间、北京时间的自然日；对比的上一期是前一日 / 前一周的同样时段。限定了项目的密钥只能看到、生成这些项目的简报，看不到全部项目的汇总简报。
+
+### `GET /briefs`
+
+参数：`project_id`、`scope`（`all` 汇总简报 / `project` 项目简报）、`period`（`daily` / `weekly`）、`page`、`page_size`（默认 20，最多 100）。新的在前，只返回摘要：
+
+```json
+{
+  "data": [
+    {
+      "id": 12,
+      "scope": "all",
+      "projectId": null,
+      "projectName": null,
+      "period": "daily",
+      "periodText": "日报",
+      "title": "舆情日报 · 12月4日",
+      "status": "ready",
+      "trigger": "schedule",
+      "endDay": "2026-12-04",
+      "windowStart": "2026-12-03T16:00:00.000Z",
+      "windowEnd": "2026-12-04T16:00:00.000Z",
+      "partial": false,
+      "headline": "全部 3 个项目声量 26 条，较前一日上升 100%；差评 11 条，观光车排队问题需重点关注。",
+      "current": { "total": 26, "positive": 4, "neutral": 10, "negative": 11, "pending": 1, "highRisk": 3, "mediumRisk": 5, "avgScore": 2.7 },
+      "previous": { "total": 13, "positive": 1, "neutral": 9, "negative": 2, "pending": 1, "highRisk": 0, "mediumRisk": 1, "avgScore": 3.0 },
+      "url": "http://10.0.0.8:8788/#/briefs/12"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "pageSize": 20
+}
+```
+
+- `status`：`generating` 生成中 / `ready` 已生成 / `failed` 失败（看 `error`）；`trigger`：`manual` 手动 / `schedule` 定时 / `api` 接口。
+- `partial`：统计区间还没结束（例如「今天截至现在」）。
+- `url`：后台查看地址，在「系统设置 → 简报推送」填了系统访问地址时才有。
+
+### `GET /briefs/latest`
+
+最新一份已生成的简报（按统计日期），参数同上，例如 `GET /briefs/latest?scope=all&period=daily`。加 `format=markdown` 直接返回 Markdown（`text/markdown`），`format=text` 返回纯文本，方便直接展示或转发。
+
+### `GET /briefs/{id}`
+
+简报全文，同样支持 `format=markdown` / `format=text`。在摘要字段之外：
+
+| 字段 | 说明 |
+|---|---|
+| `overview` | 总体研判，2–3 句 |
+| `compareText` | 对比的是「前一日」「前一周」，统计区间没结束时是「前一日同时段」等 |
+| `projects` | 汇总简报：各景区本期和上期的声量与情感（`current` / `previous`），按声量排序 |
+| `events` | 核心负面事件，最多 3 个：`title`、`projectName`、`summary`、`level`（`high` / `medium` / `low`）、`suggestion`、`count`（涉及条数，含转载）、`refs`（原文的标题、链接、来源、发布时间） |
+| `complaints` | 高频槽点：差评按类别归类，`category`、`count`、`previous`（上期）、`share`（占本期差评的比例）、`points`（游客具体在抱怨什么）、`refs` |
+| `suggestions` | 应对建议 |
+| `platforms`、`daily` | 平台分布；周报的每日分布 |
+| `writer` | `ai` = 大模型撰写；`rule` = 没配 AI 或调用失败时按规则生成（数字相同，事件归纳与建议较简单），原因见 `aiNote` |
+| `markdown`、`text` | Markdown 全文；纯文本版 |
+
+核心负面事件由系统先把同一篇报道的转载归并成组、按风险和传播量排序，再交给模型合并成事件；模型只能引用这些候选，原文链接由系统附上。
+
+### `POST /briefs`
+
+按需生成。要调大模型，每个密钥每分钟最多 10 次。
+
+```json
+{ "period": "weekly", "projectId": 1, "endDay": "2026-12-06", "wait": true, "push": false }
+```
+
+- `period`：`daily`（默认）或 `weekly`；
+- `projectId`：不传 = 全部项目的汇总简报（需要不限项目的密钥）；
+- `endDay`：统计的最后一天（北京时间 `YYYY-MM-DD`），默认今天。日报统计这一天，周报统计截至这一天的 7 天；包含今天时统计到现在为止；
+- `wait`：`true` 时等生成完再返回（通常几秒到半分钟，最多等 2 分钟）；否则立即返回 202 和 `status: "generating"`，之后用 `GET /briefs/{id}` 取结果；
+- `push`：`true` 时生成后按后台配置的推送规则推送到群。
+
+返回 `{ "data": <与 GET /briefs/{id} 相同> }`。
+
+### 简报推送到自家平台（Webhook）
+
+在「系统设置 → 简报推送」添加「自定义 Webhook」渠道后，按推送规则生成的简报会 POST 到你的地址：
+
+```http
+POST <你的地址>
+Content-Type: application/json
+X-Yuqing-Event: brief.ready
+X-Yuqing-Signature: sha256=<HMAC-SHA256(签名密钥, 请求体) 的十六进制>
+
+{ "event": "brief.ready", "sentAt": "2026-12-05T00:01:02.000Z", "brief": { ...与 GET /briefs/{id} 的 data 相同 } }
+```
+
+在后台点「测试」时发送 `{ "event": "ping", "sentAt": "...", "message": "..." }`。返回 2xx 即视为成功；超时 15 秒。没填签名密钥时不带 `X-Yuqing-Signature`。校验签名（Node.js）：
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+function verify(rawBody, header, secret) {
+  const expected = Buffer.from("sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex"));
+  const got = Buffer.from(header ?? "");
+  return got.length === expected.length && timingSafeEqual(got, expected);
+}
+```
 
 ## 推送
 

@@ -48,6 +48,116 @@ export function openApiSpec(): Record<string, unknown> {
     { name: "page", in: "query", schema: { type: "integer", default: 1 } },
     { name: "page_size", in: "query", schema: { type: "integer", default: 50, maximum: 200 } },
   ];
+  const counts = {
+    type: "object",
+    description: "声量与情感统计（相关舆情，不含不相关与已删除）",
+    properties: {
+      total: { type: "integer", description: "声量" },
+      positive: { type: "integer" },
+      neutral: { type: "integer" },
+      negative: { type: "integer" },
+      pending: { type: "integer", description: "等待 AI 研判" },
+      highRisk: { type: "integer" },
+      mediumRisk: { type: "integer" },
+      avgScore: { type: "number", nullable: true },
+    },
+  };
+  const ref = {
+    type: "object",
+    properties: {
+      mentionId: { type: "integer" },
+      projectId: { type: "integer" },
+      projectName: { type: "string" },
+      title: { type: "string" },
+      url: { type: "string", description: "原文链接" },
+      source: { type: "string" },
+      platform: { type: "string" },
+      publishedAt: { type: "string", format: "date-time" },
+    },
+  };
+  const briefSummary = {
+    type: "object",
+    properties: {
+      id: { type: "integer" },
+      scope: { type: "string", enum: ["all", "project"], description: "all = 全部项目汇总；project = 单个项目" },
+      projectId: { type: "integer", nullable: true },
+      projectName: { type: "string", nullable: true },
+      period: { type: "string", enum: ["daily", "weekly"] },
+      periodText: { type: "string", enum: ["日报", "周报"] },
+      title: { type: "string" },
+      status: { type: "string", enum: ["generating", "ready", "failed"] },
+      trigger: { type: "string", enum: ["manual", "schedule", "api"] },
+      endDay: { type: "string", description: "统计的最后一天（北京时间 YYYY-MM-DD）" },
+      windowStart: { type: "string", format: "date-time" },
+      windowEnd: { type: "string", format: "date-time" },
+      partial: { type: "boolean", description: "统计区间还没结束（例如今天截至现在）" },
+      createdAt: { type: "string", format: "date-time" },
+      finishedAt: { type: "string", format: "date-time", nullable: true },
+      error: { type: "string", nullable: true },
+      headline: { type: "string", nullable: true, description: "一句话总体态势" },
+      current: counts,
+      previous: { ...counts, description: "上一期（前一日 / 前一周的同样时段）" },
+      url: { type: "string", nullable: true, description: "后台查看地址（设置了系统访问地址时才有）" },
+    },
+  };
+  const brief = {
+    type: "object",
+    properties: {
+      ...briefSummary.properties,
+      overview: { type: "string", nullable: true },
+      compareText: { type: "string", nullable: true, description: "「前一日」「前一周」「前一日同时段」" },
+      projects: {
+        type: "array",
+        description: "各景区声量变化（汇总简报）",
+        items: { type: "object", properties: { projectId: { type: "integer" }, name: { type: "string" }, current: counts, previous: counts } },
+      },
+      events: {
+        type: "array",
+        description: "核心负面事件（最多 3 个）",
+        items: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            projectName: { type: "string", nullable: true },
+            summary: { type: "string" },
+            level: { type: "string", enum: ["high", "medium", "low"] },
+            suggestion: { type: "string" },
+            count: { type: "integer", description: "涉及的负面内容条数（含转载）" },
+            refs: { type: "array", items: ref },
+          },
+        },
+      },
+      complaints: {
+        type: "array",
+        description: "高频槽点：差评按类别归类",
+        items: {
+          type: "object",
+          properties: {
+            category: { type: "string" },
+            count: { type: "integer" },
+            previous: { type: "integer" },
+            share: { type: "number", description: "占本期差评的比例 0–1" },
+            points: { type: "string" },
+            refs: { type: "array", items: ref },
+          },
+        },
+      },
+      suggestions: { type: "array", items: { type: "string" }, description: "应对建议" },
+      platforms: { type: "array", items: { type: "object", properties: { platform: { type: "string" }, count: { type: "integer" }, negative: { type: "integer" } } } },
+      daily: { type: "array", description: "周报的每日分布", items: { type: "object" } },
+      writer: { type: "string", nullable: true, enum: ["ai", "rule"], description: "ai = 大模型撰写；rule = 没配 AI 或调用失败时按规则生成" },
+      aiModel: { type: "string", nullable: true },
+      aiNote: { type: "string", nullable: true },
+      markdown: { type: "string", description: "Markdown 全文" },
+      text: { type: "string", description: "纯文本版（适合粘贴到微信）" },
+    },
+  };
+  const briefFilters = [
+    { name: "project_id", in: "query", schema: { type: "integer" }, description: "只看某个项目的简报" },
+    { name: "scope", in: "query", schema: { type: "string", enum: ["all", "project"] }, description: "all = 汇总简报；project = 项目简报" },
+    { name: "period", in: "query", schema: { type: "string", enum: ["daily", "weekly"] } },
+  ];
+  const format = { name: "format", in: "query", schema: { type: "string", enum: ["json", "markdown", "text"], default: "json" }, description: "markdown / text 时直接返回文本" };
   const paged = (item: unknown) => ({
     type: "object",
     properties: { data: { type: "array", items: item }, total: { type: "integer" }, page: { type: "integer" }, pageSize: { type: "integer" } },
@@ -57,7 +167,7 @@ export function openApiSpec(): Record<string, unknown> {
     openapi: "3.0.3",
     info: { title: "舆情监测开放接口", version: "1.0.0", description: "Authorization: Bearer <API Key>。密钥在后台「开放接口」页创建。每个密钥每分钟最多 120 次请求。" },
     servers: [{ url: "/open/v1" }],
-    components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } }, schemas: { Mention: mention } },
+    components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } }, schemas: { Mention: mention, Brief: brief, BriefSummary: briefSummary } },
     security: [{ bearer: [] }],
     paths: {
       "/projects": { get: { summary: "项目列表", responses: ok({ type: "object" }) } },
@@ -82,6 +192,48 @@ export function openApiSpec(): Record<string, unknown> {
           summary: "项目统计（情感分布、趋势、平台、类别）",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }, { name: "days", in: "query", schema: { type: "integer", default: 30 } }],
           responses: ok({ type: "object" }),
+        },
+      },
+      "/briefs": {
+        get: {
+          summary: "舆情简报列表（新的在前）",
+          parameters: [...briefFilters, { name: "page", in: "query", schema: { type: "integer", default: 1 } }, { name: "page_size", in: "query", schema: { type: "integer", default: 20, maximum: 100 } }],
+          responses: ok(paged({ $ref: "#/components/schemas/BriefSummary" })),
+        },
+        post: {
+          summary: "按需生成简报（要调大模型，每个密钥每分钟最多 10 次）",
+          description: "默认立即返回 202（status = generating），之后用 GET /briefs/{id} 取结果；wait = true 时等生成完（最多约 2 分钟）再返回。限定了项目的密钥只能生成这些项目的简报。",
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    period: { type: "string", enum: ["daily", "weekly"], default: "daily" },
+                    projectId: { type: "integer", description: "不传 = 全部项目的汇总简报" },
+                    endDay: { type: "string", description: "统计的最后一天（YYYY-MM-DD，北京时间），默认今天；日报统计这一天，周报统计截至这一天的 7 天" },
+                    wait: { type: "boolean", default: false },
+                    push: { type: "boolean", default: false, description: "生成后按推送渠道的规则推送" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { ...ok({ type: "object", properties: { data: { $ref: "#/components/schemas/Brief" } } }), "202": { description: "已开始生成" } },
+        },
+      },
+      "/briefs/latest": {
+        get: {
+          summary: "最新一份已生成的简报（按统计日期）",
+          parameters: [...briefFilters, format],
+          responses: ok({ type: "object", properties: { data: { $ref: "#/components/schemas/Brief" } } }),
+        },
+      },
+      "/briefs/{id}": {
+        get: {
+          summary: "简报全文：声量变化、核心负面事件、高频槽点、应对建议",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }, format],
+          responses: ok({ type: "object", properties: { data: { $ref: "#/components/schemas/Brief" } } }),
         },
       },
       "/ingest": {

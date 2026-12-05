@@ -5,7 +5,18 @@ import type { Context, Hono } from "hono";
 import { authRequired, checkPassword, clientIp, createApiKey, deleteApiKey, endSession, isLoggedIn, listApiKeys, loginLimiter, revokeApiKey, startSession } from "../auth.ts";
 import { aiBlockReason, pendingAiCount, requeueMentions } from "../ai/sentiment.ts";
 import { testAi } from "../ai/client.ts";
-import { aiSettingsView, cookieStatus, getAiSettings, getCollectSettings, setCookie, updateAiSettings, updateCollectSettings, type AiSettingsPatch } from "../settings.ts";
+import {
+  aiSettingsView,
+  cookieStatus,
+  getAiSettings,
+  getBriefSchedule,
+  getCollectSettings,
+  setCookie,
+  updateAiSettings,
+  updateBriefSchedule,
+  updateCollectSettings,
+  type AiSettingsPatch,
+} from "../settings.ts";
 import {
   createProject,
   deleteProject,
@@ -39,7 +50,10 @@ import {
   listItems,
 } from "../queries.ts";
 import { batchItems, batchMentions } from "../manage.ts";
-import { AI_PRESETS, isPlatform, type ItemFilter, type MentionFilter, type Risk, type SentimentLabel } from "../../shared/types.ts";
+import { createBrief, parseBriefRequest, regenerateBrief } from "../brief/service.ts";
+import { deleteBrief, getBrief, listBriefs } from "../brief/store.ts";
+import { createChannel, deleteChannel, getChannel, listChannels, pushBrief, testChannel, updateChannel, validateChannelInput } from "../brief/push.ts";
+import { AI_PRESETS, isPlatform, type BriefPeriod, type BriefScope, type ItemFilter, type MentionFilter, type Risk, type SentimentLabel } from "../../shared/types.ts";
 import type { SourceRow } from "../collect/sources.ts";
 
 async function body(c: Context): Promise<Record<string, unknown>> {
@@ -446,6 +460,96 @@ export function registerAdminRoutes(app: Hono): void {
   app.delete("/api/apikeys/:id", (c) => {
     deleteApiKey(idParam(c));
     return c.json({ ok: true });
+  });
+
+  /* ---------- 舆情简报 ---------- */
+  app.get("/api/briefs", (c) => {
+    const q = (k: string) => c.req.query(k);
+    const scope = q("scope") === "all" || q("scope") === "project" ? (q("scope") as BriefScope) : undefined;
+    const period = q("period") === "daily" || q("period") === "weekly" ? (q("period") as BriefPeriod) : undefined;
+    return c.json(listBriefs({ scope, period, projectId: Number(q("projectId") ?? 0) || null }, Number(q("page") ?? 1), Number(q("pageSize") ?? 20)));
+  });
+
+  app.post("/api/briefs", async (c) => {
+    try {
+      return c.json(createBrief(parseBriefRequest(await body(c), "manual")));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.get("/api/briefs/:id", (c) => {
+    const v = getBrief(idParam(c));
+    return v ? c.json(v) : fail(c, "简报不存在", 404);
+  });
+
+  app.delete("/api/briefs/:id", (c) => c.json({ ok: deleteBrief(idParam(c)) }));
+
+  app.post("/api/briefs/:id/regenerate", (c) => {
+    try {
+      const v = regenerateBrief(idParam(c));
+      return v ? c.json(v) : fail(c, "简报不存在", 404);
+    } catch (err) {
+      return fail(c, err, 409);
+    }
+  });
+
+  app.post("/api/briefs/:id/push", async (c) => {
+    const b = await body(c);
+    const ids = Array.isArray(b.channelIds) ? b.channelIds.map(Number).filter((n) => Number.isInteger(n) && n > 0) : null;
+    if (ids && !ids.length) return fail(c, "请选择要推送的渠道");
+    try {
+      return c.json({ results: await pushBrief(idParam(c), ids) });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.get("/api/briefs/:id/export.md", (c) => {
+    const v = getBrief(idParam(c));
+    if (!v || v.status !== "ready") return fail(c, "简报不存在或还没生成好", 404);
+    const name = encodeURIComponent(`${v.title.replace(/[\\/:*?"<>|]/g, "-")}.md`);
+    return c.body(v.markdown, 200, { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename*=UTF-8''${name}` });
+  });
+
+  app.get("/api/brief-channels", (c) => c.json(listChannels()));
+
+  app.post("/api/brief-channels", async (c) => {
+    try {
+      return c.json(createChannel(validateChannelInput(await body(c))));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.put("/api/brief-channels/:id", async (c) => {
+    const prev = getChannel(idParam(c));
+    if (!prev) return fail(c, "渠道不存在", 404);
+    try {
+      return c.json(updateChannel(prev.id, validateChannelInput(await body(c), prev)));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.delete("/api/brief-channels/:id", (c) => c.json({ ok: deleteChannel(idParam(c)) }));
+
+  app.post("/api/brief-channels/:id/test", async (c) => {
+    try {
+      return c.json(await testChannel(idParam(c)));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.get("/api/settings/brief", (c) => c.json(getBriefSchedule()));
+
+  app.put("/api/settings/brief", async (c) => {
+    try {
+      return c.json(updateBriefSchedule(await body(c)));
+    } catch (err) {
+      return fail(c, err);
+    }
   });
 
   /* ---------- 采集记录 ---------- */

@@ -6,6 +6,7 @@ import type { SettingsSection } from "../lib/router.ts";
 import { useApi } from "../lib/hooks.ts";
 import { fmtAgo, fmtNum } from "../lib/format.ts";
 import { Button, ErrorNote, Field, Panel, Spinner, Toggle, useToast } from "../ui.tsx";
+import { BriefSettingsSection } from "./BriefSettings.tsx";
 
 type CookieStatus = { weibo: { configured: boolean; names: string[]; hasAuth: boolean; updatedAt: string | null } };
 type SettingsResponse = {
@@ -20,6 +21,7 @@ const SECTION_TITLE: Record<SettingsSection, { title: string; hint: string }> = 
   collect: { title: "采集与保留", hint: "新项目的默认采集间隔、每次取多少条、正文兜底和数据保留时间。" },
   accounts: { title: "平台账号", hint: "需要登录才能搜索的平台（目前是微博）。" },
   collector: { title: "本机采集器", hint: "抖音、小红书由放在公司电脑上的采集器采集后回传。" },
+  brief: { title: "简报推送", hint: "定时生成舆情日报、周报，并推送到企业微信、钉钉、飞书群或自家平台。" },
 };
 
 /** 设置按左侧菜单分成几页，每页只显示一个分区；改完立即生效，重启不丢。 */
@@ -38,6 +40,7 @@ export function SettingsPage({ section }: { section: SettingsSection }) {
       {section === "collect" && <CollectSection initial={data.collect} hasDeepseek={data.ai.hasApiKey && /deepseek\.com/.test(data.ai.baseUrl)} />}
       {section === "accounts" && <AccountsSection initial={data.cookies} />}
       {section === "collector" && <CollectorSection lastSeen={system.data?.collectorLastSeen ?? null} />}
+      {section === "brief" && <BriefSettingsSection />}
     </div>
   );
 }

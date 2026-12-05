@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Copy, Plus, Trash2 } from "lucide-react";
 import type { ApiKeyView } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
+import { copyText } from "../lib/clipboard.ts";
 import { useApi } from "../lib/hooks.ts";
 import { fmtAgo, fmtTime } from "../lib/format.ts";
 import { Button, Dialog, ErrorNote, Field, Panel, Spinner, cx, useToast } from "../ui.tsx";
@@ -14,6 +15,10 @@ const ENDPOINTS: [string, string, string][] = [
   ["GET", "/projects/{id}/mentions", "某个项目的舆情列表"],
   ["GET", "/mentions/{id}", "舆情详情，含正文"],
   ["GET", "/projects/{id}/stats?days=30", "情感分布、每日趋势、平台、类别统计"],
+  ["GET", "/briefs", "舆情简报列表；可按 project_id、scope（all / project）、period（daily / weekly）筛选"],
+  ["GET", "/briefs/latest", "最新一份简报（参数同上）；加 format=markdown 直接返回 Markdown"],
+  ["GET", "/briefs/{id}", "简报全文：声量变化、核心负面事件、高频槽点、应对建议、Markdown"],
+  ["POST", "/briefs", "按需生成简报：{ period, projectId?, endDay?, wait?, push? }"],
   ["POST", "/ingest", "推送内容（需要「推送」权限），供采购的数据服务或本机采集器使用"],
   ["GET", "/collector/tasks", "本机采集器的任务清单（需要「推送」权限）"],
 ];
@@ -59,7 +64,7 @@ export function ApiPage() {
     void keys.reload();
   };
 
-  const copy = (text: string) => void navigator.clipboard?.writeText(text).then(() => toast("已复制"));
+  const copy = (text: string) => void copyText(text).then((ok) => toast(ok ? "已复制" : "浏览器不允许自动复制，请手动选中复制", ok ? "ok" : "error"));
   const projectName = (id: number) => projects.find((p) => p.id === id)?.name ?? `#${id}`;
 
   return (
