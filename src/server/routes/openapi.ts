@@ -278,6 +278,29 @@ export function openApiSpec(): Record<string, unknown> {
         },
       },
       "/collector/tasks": { get: { summary: "本机采集器的任务清单（需要 ingest 权限）", responses: ok({ type: "object" }) } },
+      "/collector/heartbeat": {
+        post: {
+          summary: "本机采集器心跳（需要 ingest 权限）：报告在线和各平台登录状态，离线或登录失效时触发实时预警",
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    intervalMinutes: { type: "integer", description: "心跳间隔（分钟），超过 3 个间隔没收到心跳判为离线" },
+                    sites: {
+                      type: "object",
+                      description: "各平台最近一次采集的状态，例如 { douyin: { ok: false, error: '登录已失效' } }",
+                      additionalProperties: { type: "object", properties: { ok: { type: "boolean" }, error: { type: "string" }, at: { type: "string", format: "date-time" } } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: ok({ type: "object" }),
+        },
+      },
     },
   };
 }

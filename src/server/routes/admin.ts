@@ -14,6 +14,7 @@ import {
   getCollectSettings,
   getCookieHeader,
   saveWeiboCheck,
+  updateAlertRules,
   updateAiPricing,
   setCookie,
   updateAiSettings,
@@ -31,7 +32,7 @@ import {
   updateProject,
   validateProjectInput,
 } from "../collect/projects.ts";
-import { createSource, deleteSource, getSource, listSources, sourceMode, toSourceView, updateSource, validateSourceInput, collectorLastSeen } from "../collect/sources.ts";
+import { createSource, deleteSource, getSource, listSources, sourceMode, toSourceView, updateSource, validateSourceInput, collectorLastSeen, collectorStatus } from "../collect/sources.ts";
 import { previewRule, rematchProject, runFeed, runProject } from "../collect/runner.ts";
 import { executeSearch, http as baseHttp, throttled } from "../collect/search/index.ts";
 import { fetchFeed, type ListConfig } from "../collect/fetchers.ts";
@@ -55,6 +56,7 @@ import {
 } from "../queries.ts";
 import { batchItems, batchMentions } from "../manage.ts";
 import { checkWeiboAccount } from "../collect/search/weibo-account.ts";
+import { alertsOverview, evaluateAlerts, sendTestAlert } from "../alerts/engine.ts";
 import { createBrief, parseBriefRequest, regenerateBrief } from "../brief/service.ts";
 import { deleteBrief, getBrief, listBriefs } from "../brief/store.ts";
 import { createChannel, deleteChannel, getChannel, listChannels, pushBrief, testChannel, updateChannel, validateChannelInput } from "../brief/push.ts";
@@ -183,6 +185,7 @@ export function registerAdminRoutes(app: Hono): void {
       pendingAi: pendingAiCount(),
       pendingContent: pendingContentCount(),
       collectorLastSeen: collectorLastSeen(),
+      collector: collectorStatus(),
       time: new Date().toISOString(),
     }),
   );
@@ -562,6 +565,22 @@ export function registerAdminRoutes(app: Hono): void {
     } catch (err) {
       return fail(c, err);
     }
+  });
+
+  /* ---------- 实时预警 ---------- */
+  app.get("/api/alerts", (c) => c.json(alertsOverview()));
+
+  app.put("/api/settings/alerts", async (c) => {
+    const rules = updateAlertRules(await body(c));
+    // 改了规则立即检查一次，不用等下一轮
+    await evaluateAlerts();
+    return c.json(rules);
+  });
+
+  app.post("/api/alerts/test", async (c) => {
+    const results = await sendTestAlert();
+    if (!results.length) return fail(c, "还没有接收系统预警的渠道：在下面的推送渠道里勾选「系统预警」");
+    return c.json({ results });
   });
 
   app.get("/api/settings/brief", (c) => c.json(getBriefSchedule()));

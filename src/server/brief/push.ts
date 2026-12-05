@@ -5,6 +5,7 @@
  *   - 自定义 Webhook：POST 完整的简报 JSON（和开放接口同一格式），填了密钥时带
  *     X-Yuqing-Signature: sha256=<HMAC-SHA256(密钥, 请求体)>，接收方据此校验来源。
  * Webhook 地址（里面带着 key / access_token）和签名密钥都加密保存，界面只显示打码后的样子。
+ * 勾选了「系统预警」的渠道还会收到实时预警（见 alerts/engine.ts）。
  */
 import { createHmac } from "node:crypto";
 import { all, get, nowIso, parseJson, run } from "../db.ts";
@@ -25,6 +26,7 @@ type ChannelRow = {
   periods: string;
   include_overview: number;
   project_filter: string;
+  alerts: number;
   last_at: string | null;
   last_ok: number | null;
   last_error: string | null;
@@ -80,6 +82,7 @@ function toChannelView(r: ChannelRow): BriefChannelView {
     periods: parseJson<BriefPeriod[]>(r.periods, ["daily", "weekly"]).filter((p) => p === "daily" || p === "weekly"),
     includeOverview: r.include_overview === 1,
     projects: parseProjects(r.project_filter),
+    alerts: r.alerts === 1,
     lastAt: r.last_at,
     lastOk: r.last_ok === null ? null : r.last_ok === 1,
     lastError: r.last_error,
@@ -108,13 +111,17 @@ export function validateChannelInput(raw: Record<string, unknown>, prev?: BriefC
   if (urlRaw && !/^https?:\/\/[^\s]+$/i.test(urlRaw)) throw new Error("Webhook 地址要以 http:// 或 https:// 开头");
   const secretRaw = typeof raw.secret === "string" ? raw.secret.trim() : "";
   const periods = (Array.isArray(raw.periods) ? raw.periods : prev?.periods ?? ["daily", "weekly"]).filter((p): p is BriefPeriod => p === "daily" || p === "weekly");
-  if (!periods.length) throw new Error("至少选择日报或周报中的一种");
   const known = new Set(listProjects().map((p) => p.id));
   let projects: BriefProjectFilter = prev?.projects ?? "none";
   if (raw.projects === "all" || raw.projects === "none") projects = raw.projects;
   else if (Array.isArray(raw.projects)) projects = [...new Set(raw.projects.map(Number).filter((n) => known.has(n)))];
   const includeOverview = raw.includeOverview === undefined ? prev?.includeOverview ?? true : Boolean(raw.includeOverview);
-  if (!includeOverview && (projects === "none" || (Array.isArray(projects) && !projects.length))) throw new Error("请选择要推送的简报：汇总简报或项目简报");
+  const alerts = raw.alerts === undefined ? prev?.alerts ?? false : Boolean(raw.alerts);
+  // 至少接收一样东西：简报（选了日报或周报，且选了汇总或项目简报）或系统预警
+  const wantsBriefs = periods.length > 0 && (includeOverview || projects === "all" || (Array.isArray(projects) && projects.length > 0));
+  if (!wantsBriefs && !alerts) {
+    throw new Error(periods.length ? "请选择要推送的简报：汇总简报或项目简报，或者勾选系统预警" : "请选择这个渠道接收什么：日报、周报或系统预警");
+  }
   return {
     name,
     type,
@@ -124,16 +131,17 @@ export function validateChannelInput(raw: Record<string, unknown>, prev?: BriefC
     periods: [...new Set(periods)],
     includeOverview,
     projects,
+    alerts,
   };
 }
 
 export function createChannel(input: ChannelInput): BriefChannelView {
   const now = nowIso();
   const r = run(
-    `INSERT INTO brief_channels (name, type, url_enc, secret_enc, enabled, periods, include_overview, project_filter, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO brief_channels (name, type, url_enc, secret_enc, enabled, periods, include_overview, project_filter, alerts, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     input.name, input.type, encryptSecret(input.url ?? ""), input.secret ? encryptSecret(input.secret) : "", input.enabled ? 1 : 0,
-    JSON.stringify(input.periods), input.includeOverview ? 1 : 0, JSON.stringify(input.projects), now, now,
+    JSON.stringify(input.periods), input.includeOverview ? 1 : 0, JSON.stringify(input.projects), input.alerts ? 1 : 0, now, now,
   );
   return getChannel(r.lastInsertRowid)!;
 }
@@ -142,9 +150,9 @@ export function updateChannel(id: number, input: ChannelInput): BriefChannelView
   const prev = get<ChannelRow>("SELECT * FROM brief_channels WHERE id = ?", id);
   if (!prev) return null;
   run(
-    `UPDATE brief_channels SET name = ?, type = ?, url_enc = ?, secret_enc = ?, enabled = ?, periods = ?, include_overview = ?, project_filter = ?, updated_at = ? WHERE id = ?`,
+    `UPDATE brief_channels SET name = ?, type = ?, url_enc = ?, secret_enc = ?, enabled = ?, periods = ?, include_overview = ?, project_filter = ?, alerts = ?, updated_at = ? WHERE id = ?`,
     input.name, input.type, input.url ? encryptSecret(input.url) : prev.url_enc, input.secret === null ? prev.secret_enc : input.secret ? encryptSecret(input.secret) : "",
-    input.enabled ? 1 : 0, JSON.stringify(input.periods), input.includeOverview ? 1 : 0, JSON.stringify(input.projects), nowIso(), id,
+    input.enabled ? 1 : 0, JSON.stringify(input.periods), input.includeOverview ? 1 : 0, JSON.stringify(input.projects), input.alerts ? 1 : 0, nowIso(), id,
   );
   return getChannel(id);
 }
@@ -166,12 +174,12 @@ export function channelMatches(ch: BriefChannelView, b: Pick<BriefView, "scope" 
  * 发送
  * ------------------------------------------------------------------ */
 
-type Message = {
+export type Message = {
   title: string;
   /** 群消息正文（Markdown），不含标题 */
   body: string;
-  /** 标题醒目提示（飞书卡片头用红色） */
-  alert: boolean;
+  /** 飞书卡片头的颜色：red 预警 / orange 提醒 / green 恢复 / blue 普通 */
+  tone: "red" | "orange" | "green" | "blue";
   /** 自定义 Webhook 的请求体 */
   payload: Record<string, unknown>;
 };
@@ -203,7 +211,7 @@ async function deliver(type: BriefChannelType, url: string, secret: string, msg:
   } else if (type === "feishu") {
     const card = {
       config: { wide_screen_mode: true },
-      header: { title: { tag: "plain_text", content: msg.title }, template: msg.alert ? "red" : "blue" },
+      header: { title: { tag: "plain_text", content: msg.title }, template: msg.tone },
       elements: [{ tag: "markdown", content: msg.body }],
     };
     body = { msg_type: "interactive", card };
@@ -247,7 +255,7 @@ function briefMessage(v: BriefView): Message {
   return {
     title: v.title,
     body: renderChat(meta, c, { flavor: "markdown", link: briefLink(v.id), withTitle: false, maxBytes: CHAT_MAX_BYTES - titleBytes }),
-    alert: c.current.highRisk > 0,
+    tone: c.current.highRisk > 0 ? "red" : "blue",
     payload: { event: "brief.ready", sentAt: nowIso(), brief: toOpenBrief(v) },
   };
 }
@@ -295,5 +303,18 @@ export async function testChannel(id: number): Promise<BriefPushResult> {
   const row = get<ChannelRow>("SELECT * FROM brief_channels WHERE id = ?", id);
   if (!row) throw new Error("渠道不存在");
   const body = "这是一条测试消息：舆情监测系统的简报推送已经连通。\n之后按推送规则生成的舆情日报、周报会发到这里。";
-  return sendTo(row, { title: "舆情简报推送测试", body, alert: false, payload: { event: "ping", sentAt: nowIso(), message: body } });
+  return sendTo(row, { title: "舆情简报推送测试", body, tone: "blue", payload: { event: "ping", sentAt: nowIso(), message: body } });
+}
+
+/** 发给所有勾选了「系统预警」的启用渠道（实时预警用） */
+export async function pushToAlertChannels(msg: Message): Promise<BriefPushResult[]> {
+  const rows = all<ChannelRow>("SELECT * FROM brief_channels WHERE enabled = 1 AND alerts = 1 ORDER BY id");
+  const results: BriefPushResult[] = [];
+  for (const r of rows) results.push(await sendTo(r, msg));
+  return results;
+}
+
+/** 勾选了「系统预警」的启用渠道 */
+export function alertChannels(): { id: number; name: string }[] {
+  return all<{ id: number; name: string }>("SELECT id, name FROM brief_channels WHERE enabled = 1 AND alerts = 1 ORDER BY id");
 }

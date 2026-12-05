@@ -14,7 +14,7 @@ import type { Context, Hono } from "hono";
 import { apiLimiter, authenticateApiKey, principalCanSee, type ApiPrincipal, type ApiScope } from "../auth.ts";
 import { getProject, listProjects, toProjectViews } from "../collect/projects.ts";
 import { collectorTasks, ingestItems } from "../collect/runner.ts";
-import { markCollectorSeen } from "../collect/sources.ts";
+import { collectorStatus, markCollectorSeen, recordCollectorHeartbeat } from "../collect/sources.ts";
 import { getMentionDetail, listMentions, projectStats } from "../queries.ts";
 import { parseFilter } from "./admin.ts";
 import { openApiSpec } from "./openapi.ts";
@@ -293,6 +293,16 @@ export function registerOpenRoutes(app: Hono): void {
     } catch (e) {
       return err(c, 400, "bad_request", e instanceof Error ? e.message : String(e));
     }
+  });
+
+  // 本机采集器心跳：新版采集器每 10 分钟一次（采集中也发），带上各平台的登录状态，离线能在半小时内发现
+  app.post("/open/v1/collector/heartbeat", async (c) => {
+    const denied = requireScope(c, "ingest");
+    if (denied) return denied;
+    const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    recordCollectorHeartbeat(b ?? {});
+    const s = collectorStatus();
+    return c.json({ data: { ok: true, serverTime: new Date().toISOString(), heartbeatAt: s.heartbeatAt } });
   });
 
   app.get("/open/v1/collector/tasks", (c) => {

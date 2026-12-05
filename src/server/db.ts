@@ -219,6 +219,26 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (day, peak, purpose, model)
   );
   `,
+  /* v5：实时预警（微博 Cookie 失效、信息源连续失败、本机采集器离线等）。
+     一个问题从出现到恢复是一条记录（status open → resolved）；推送渠道加 alerts 标记，勾选了才接收系统预警。 */ `
+  ALTER TABLE brief_channels ADD COLUMN alerts INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE IF NOT EXISTS alerts (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind             TEXT NOT NULL,
+    target           TEXT NOT NULL DEFAULT '',
+    level            TEXT NOT NULL DEFAULT 'warning',
+    status           TEXT NOT NULL DEFAULT 'open',
+    title            TEXT NOT NULL,
+    detail           TEXT NOT NULL DEFAULT '',
+    opened_at        TEXT NOT NULL,
+    last_notified_at TEXT,
+    notify_count     INTEGER NOT NULL DEFAULT 0,
+    resolved_at      TEXT,
+    push_log         TEXT NOT NULL DEFAULT '[]'
+  );
+  CREATE INDEX IF NOT EXISTS idx_alerts_open ON alerts(status, kind, target);
+  CREATE INDEX IF NOT EXISTS idx_alerts_time ON alerts(opened_at DESC);
+  `,
 ];
 
 export function dbPath(): string {

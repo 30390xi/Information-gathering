@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { CircleCheck, CircleX, Info, PlugZap, TriangleAlert } from "lucide-react";
-import type { AiSettingsView, CollectSettings, CookieStatusView, WeiboAccountStatus } from "../../../shared/types.ts";
+import type { AiSettingsView, CollectorStatus, CollectSettings, CookieStatusView, WeiboAccountStatus } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
 import type { SettingsSection } from "../lib/router.ts";
 import { useApi } from "../lib/hooks.ts";
@@ -22,13 +22,13 @@ const SECTION_TITLE: Record<SettingsSection, { title: string; hint: string }> = 
   collect: { title: "采集与保留", hint: "新项目的默认采集间隔、每次取多少条、正文兜底和数据保留时间。" },
   accounts: { title: "平台账号", hint: "需要登录才能搜索的平台（目前是微博）。" },
   collector: { title: "本机采集器", hint: "抖音、小红书由放在公司电脑上的采集器采集后回传。" },
-  brief: { title: "简报推送", hint: "定时生成舆情日报、周报，并推送到企业微信、钉钉、飞书群或自家平台。" },
+  brief: { title: "推送与预警", hint: "定时生成舆情日报、周报，系统出问题时实时预警，都推送到企业微信、钉钉、飞书群或自家平台。" },
 };
 
 /** 设置按左侧菜单分成几页，每页只显示一个分区；改完立即生效，重启不丢。 */
 export function SettingsPage({ section }: { section: SettingsSection }) {
   const { data, error, reload } = useApi<SettingsResponse>("/api/settings");
-  const system = useApi<{ collectorLastSeen: string | null; aiBlockReason: string | null; pendingAi: number; pendingContent: number; scheduler: boolean }>("/api/system", { refreshMs: 20_000 });
+  const system = useApi<{ collectorLastSeen: string | null; collector: CollectorStatus; aiBlockReason: string | null; pendingAi: number; pendingContent: number; scheduler: boolean }>("/api/system", { refreshMs: 20_000 });
   if (!data) return error ? <ErrorNote message={error} onRetry={() => void reload()} /> : <Spinner />;
   const meta = SECTION_TITLE[section];
   return (
@@ -40,7 +40,7 @@ export function SettingsPage({ section }: { section: SettingsSection }) {
       {section === "ai" && <AiSection initial={data.ai} presets={data.presets} blockReason={system.data?.aiBlockReason ?? null} pending={system.data?.pendingAi ?? 0} onSaved={() => void reload()} />}
       {section === "collect" && <CollectSection initial={data.collect} hasDeepseek={data.ai.hasApiKey && /deepseek\.com/.test(data.ai.baseUrl)} />}
       {section === "accounts" && <AccountsSection initial={data.cookies} />}
-      {section === "collector" && <CollectorSection lastSeen={system.data?.collectorLastSeen ?? null} />}
+      {section === "collector" && <CollectorSection lastSeen={system.data?.collectorLastSeen ?? null} status={system.data?.collector ?? null} />}
       {section === "brief" && <BriefSettingsSection />}
     </div>
   );
@@ -328,24 +328,50 @@ function WeiboStatus({ w, testing }: { w: WeiboAccountStatus; testing: boolean }
   );
 }
 
-function CollectorSection({ lastSeen }: { lastSeen: string | null }) {
+const SITE_NAME: Record<string, string> = { douyin: "抖音", xhs: "小红书" };
+
+function CollectorSection({ lastSeen, status }: { lastSeen: string | null; status: CollectorStatus | null }) {
   const origin = window.location.origin;
+  // 和实时预警同样的判断：有心跳的超过 3 个心跳间隔（至少 30 分钟），旧版采集器超过 12 小时
+  const limitMs = status?.heartbeatAt ? Math.max(30, (status.intervalMinutes ?? 10) * 3) * 60_000 : 12 * 3_600_000;
+  const offline = Boolean(lastSeen && Date.now() - Date.parse(lastSeen) > limitMs);
   return (
     <section id="collector" className="scroll-mt-20">
       <Panel title="安装与运行">
         <p className="mb-3 text-[14px] text-ink-2">
           抖音、小红书要登录且反爬严格，服务器直接请求拿不到数据。本机采集器运行在一台常开的电脑上，用真实的浏览器（Chrome）登录后按项目搜索词搜索，再把结果推送回来。它低频运行（默认每 5 小时一轮），模拟正常浏览。
         </p>
-        <p className="mb-4 text-[13px]">
+        <div className="mb-4 space-y-1 text-[13px]">
           {lastSeen ? (
-            <span className="inline-flex items-center gap-1.5">
-              <CircleCheck className="size-4 text-ok" aria-hidden />
-              最近一次连接：{fmtAgo(lastSeen)}
-            </span>
+            offline ? (
+              <p className="flex items-center gap-1.5 text-high">
+                <CircleX className="size-4 shrink-0" aria-hidden />
+                已离线：最近一次连接在 {fmtAgo(lastSeen)}，请检查那台电脑是否开机、采集器是否在运行
+              </p>
+            ) : (
+              <p className="flex items-center gap-1.5">
+                <CircleCheck className="size-4 text-ok" aria-hidden />
+                最近一次连接：{fmtAgo(lastSeen)}
+                {status?.heartbeatAt ? `（每 ${status.intervalMinutes ?? 10} 分钟发一次心跳）` : ""}
+              </p>
+            )
           ) : (
-            <span className="text-ink-3">还没有连接过。</span>
+            <p className="text-ink-3">还没有连接过。</p>
           )}
-        </p>
+          {lastSeen && !status?.heartbeatAt && (
+            <p className="flex items-start gap-1.5 text-ink-2">
+              <Info className="mt-0.5 size-4 shrink-0 text-ink-3" aria-hidden />
+              这是旧版采集器，没有心跳，只在每轮开始时连接一次。更新采集器脚本（重新下载本项目的 scripts/local-collector.mjs）后，离线、平台登录失效能在半小时内预警。
+            </p>
+          )}
+          {Object.entries(status?.sites ?? {}).map(([site, st]) => (
+            <p key={site} className={cx("flex items-center gap-1.5", !st.ok && "text-high")}>
+              {st.ok ? <CircleCheck className="size-4 shrink-0 text-ok" aria-hidden /> : <CircleX className="size-4 shrink-0" aria-hidden />}
+              {SITE_NAME[site] ?? site}：{st.ok ? "正常" : `${st.error ?? "采集受阻"}，请在那台电脑上运行 login ${site} 重新登录或手动完成验证`}
+              <span className="text-ink-3">（{fmtAgo(st.at)}）</span>
+            </p>
+          ))}
+        </div>
         <ol className="list-decimal space-y-3 pl-5 text-[14px] leading-relaxed">
           <li>
             在「开放接口」新建一个密钥，权限勾选「推送」。

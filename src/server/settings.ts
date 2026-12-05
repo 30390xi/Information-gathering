@@ -13,6 +13,7 @@ import {
   BUILTIN_TOOL_PRICES,
   type AiPricing,
   type AiSettingsView,
+  type AlertRules,
   type BriefSchedule,
   type CollectSettings,
   type ModelPrice,
@@ -346,6 +347,56 @@ export function updateBriefSchedule(patch: Record<string, unknown>): BriefSchedu
   }
   setSetting("brief", next);
   return getBriefSchedule();
+}
+
+/* ------------------------------------------------------------------ *
+ * 实时预警规则
+ * ------------------------------------------------------------------ */
+
+export const DEFAULT_ALERT_RULES: AlertRules = {
+  weibo: { enabled: true, expiringDays: 3 },
+  sources: { enabled: true, streak: 3 },
+  collector: { enabled: true, minutes: 30, sites: true },
+  notifyRecovery: true,
+  repeatHours: 24,
+};
+
+export function getAlertRules(): AlertRules {
+  const raw = getSetting<Partial<AlertRules>>("alerts", {});
+  const d = DEFAULT_ALERT_RULES;
+  const bool = (v: unknown, f: boolean) => (typeof v === "boolean" ? v : f);
+  return {
+    weibo: { enabled: bool(raw.weibo?.enabled, d.weibo.enabled), expiringDays: intIn(raw.weibo?.expiringDays, d.weibo.expiringDays, 0, 30) },
+    sources: { enabled: bool(raw.sources?.enabled, d.sources.enabled), streak: intIn(raw.sources?.streak, d.sources.streak, 1, 50) },
+    collector: {
+      enabled: bool(raw.collector?.enabled, d.collector.enabled),
+      minutes: intIn(raw.collector?.minutes, d.collector.minutes, 10, 24 * 60),
+      sites: bool(raw.collector?.sites, d.collector.sites),
+    },
+    notifyRecovery: bool(raw.notifyRecovery, d.notifyRecovery),
+    repeatHours: intIn(raw.repeatHours, d.repeatHours, 0, 24 * 7),
+  };
+}
+
+export function updateAlertRules(patch: Record<string, unknown>): AlertRules {
+  const cur = getAlertRules();
+  const part = (k: string) => (patch[k] && typeof patch[k] === "object" ? (patch[k] as Record<string, unknown>) : {});
+  const w = part("weibo");
+  const so = part("sources");
+  const co = part("collector");
+  const next: AlertRules = {
+    weibo: { enabled: w.enabled === undefined ? cur.weibo.enabled : Boolean(w.enabled), expiringDays: w.expiringDays === undefined ? cur.weibo.expiringDays : intIn(w.expiringDays, cur.weibo.expiringDays, 0, 30) },
+    sources: { enabled: so.enabled === undefined ? cur.sources.enabled : Boolean(so.enabled), streak: so.streak === undefined ? cur.sources.streak : intIn(so.streak, cur.sources.streak, 1, 50) },
+    collector: {
+      enabled: co.enabled === undefined ? cur.collector.enabled : Boolean(co.enabled),
+      minutes: co.minutes === undefined ? cur.collector.minutes : intIn(co.minutes, cur.collector.minutes, 10, 24 * 60),
+      sites: co.sites === undefined ? cur.collector.sites : Boolean(co.sites),
+    },
+    notifyRecovery: patch.notifyRecovery === undefined ? cur.notifyRecovery : Boolean(patch.notifyRecovery),
+    repeatHours: patch.repeatHours === undefined ? cur.repeatHours : intIn(patch.repeatHours, cur.repeatHours, 0, 24 * 7),
+  };
+  setSetting("alerts", next);
+  return getAlertRules();
 }
 
 /* ------------------------------------------------------------------ *

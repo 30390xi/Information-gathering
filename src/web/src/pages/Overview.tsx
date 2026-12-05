@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CircleAlert, ExternalLink, FileText, Plus } from "lucide-react";
+import { CircleAlert, ExternalLink, FileText, Plus, TriangleAlert } from "lucide-react";
 import type { OverviewResponse, ProjectView } from "../../../shared/types.ts";
 import { useApi } from "../lib/hooks.ts";
 import { daysUntil, fmtAgo, fmtNum, fmtTime, todayLabel } from "../lib/format.ts";
@@ -177,15 +177,19 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: "ne
 }
 
 function Notices({ data }: { data: OverviewResponse }) {
-  const notes: { text: string; href: string; action: string }[] = [];
+  const notes: { text: string; href: string; action: string; critical?: boolean }[] = [];
+  // 未恢复的系统预警（最多列 3 条，其余合并）
+  const alerts = data.health.alerts;
+  for (const a of alerts.slice(0, 3)) notes.push({ text: `${a.level === "critical" ? "系统预警" : "系统提醒"}：${a.title}（${fmtAgo(a.openedAt)}开始）`, href: `#${a.path}`, action: "去处理", critical: a.level === "critical" });
+  if (alerts.length > 3) notes.push({ text: `还有 ${alerts.length - 3} 条系统预警没有恢复。`, href: "#/settings/brief", action: "查看全部" });
   if (!data.health.aiReady) notes.push({ text: "AI 还没配置，舆情只采集不研判。填好 DeepSeek 密钥后会自动补上情感分。", href: "#/settings/ai", action: "去配置 AI" });
   if (!data.health.scheduler) notes.push({ text: "定时采集没有开启（ENABLE_SCHEDULER=false），只能手动点「立即采集」。", href: "#/settings/collect", action: "查看设置" });
   if (!notes.length) return null;
   return (
     <div className="mb-6 space-y-2">
       {notes.map((n) => (
-        <div key={n.text} className="flex flex-wrap items-center gap-3 rounded-lg border border-mid/50 bg-mid/8 px-4 py-2.5 text-[14px]">
-          <CircleAlert className="size-4 shrink-0 text-mid" aria-hidden />
+        <div key={n.text} className={cx("flex flex-wrap items-center gap-3 rounded-lg border px-4 py-2.5 text-[14px]", n.critical ? "border-high/50 bg-high/6" : "border-mid/50 bg-mid/8")}>
+          {n.critical ? <TriangleAlert className="size-4 shrink-0 text-high" aria-hidden /> : <CircleAlert className="size-4 shrink-0 text-mid" aria-hidden />}
           <span className="flex-1">{n.text}</span>
           <a href={n.href} className="font-medium text-ink underline-offset-2 hover:underline">
             {n.action}

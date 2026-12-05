@@ -1,13 +1,14 @@
 /**
- * 系统设置 → 简报推送：定时生成（日报 / 周报、汇总 / 每个项目）与推送渠道（企业微信、钉钉、飞书群机器人，自定义 Webhook）。
+ * 系统设置 → 推送与预警：定时生成简报（日报 / 周报、汇总 / 每个项目）、实时预警规则（Cookie 失效、信息源连续失败、
+ * 采集器离线），以及两者共用的推送渠道（企业微信、钉钉、飞书群机器人，自定义 Webhook）。
  */
 import { useEffect, useState } from "react";
-import { CircleCheck, Pencil, Plus, Send, Trash2, TriangleAlert } from "lucide-react";
-import type { BriefChannelType, BriefChannelView, BriefPeriod, BriefPushResult, BriefSchedule } from "../../../shared/types.ts";
+import { CircleAlert, CircleCheck, Pencil, Plus, Send, Siren, Trash2, TriangleAlert } from "lucide-react";
+import type { AlertRules, AlertsResponse, AlertView, BriefChannelType, BriefChannelView, BriefPeriod, BriefPushResult, BriefSchedule } from "../../../shared/types.ts";
 import { BRIEF_CHANNEL_TEXT } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
 import { useApi } from "../lib/hooks.ts";
-import { fmtAgo } from "../lib/format.ts";
+import { fmtAgo, fmtTime } from "../lib/format.ts";
 import { Button, Dialog, ErrorNote, Field, Panel, Spinner, Toggle, cx, useToast } from "../ui.tsx";
 import { useProjects } from "../App.tsx";
 
@@ -15,11 +16,197 @@ const HOURS = Array.from({ length: 24 }, (_, h) => h);
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
 export function BriefSettingsSection() {
+  // 渠道勾选「系统预警」后，预警面板里的「接收渠道」要跟着变
+  const [version, setVersion] = useState(0);
   return (
     <div className="space-y-6">
       <ScheduleForm />
-      <Channels />
+      <AlertsPanel version={version} />
+      <Channels onChanged={() => setVersion((v) => v + 1)} />
     </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 实时预警
+ * ------------------------------------------------------------------ */
+
+const LEVEL_ICON = { critical: { icon: TriangleAlert, color: "text-high", text: "预警" }, warning: { icon: CircleAlert, color: "text-mid", text: "提醒" } } as const;
+
+function NumberInput({ value, onChange, min, max, label }: { value: number; onChange: (n: number) => void; min: number; max: number; label: string }) {
+  return (
+    <input
+      type="number"
+      aria-label={label}
+      min={min}
+      max={max}
+      className="field !w-16 !px-2 !py-0.5 text-center tnum"
+      value={value}
+      onChange={(e) => onChange(Number(e.target.value))}
+    />
+  );
+}
+
+function AlertRow({ a }: { a: AlertView }) {
+  const meta = LEVEL_ICON[a.level];
+  const Icon = a.status === "open" ? meta.icon : CircleCheck;
+  return (
+    <li className="flex gap-2.5 px-4 py-2.5">
+      <Icon className={cx("mt-0.5 size-4 shrink-0", a.status === "open" ? meta.color : "text-ok")} aria-label={a.status === "open" ? meta.text : "已恢复"} />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-baseline gap-x-3">
+          <a href={`#${a.path}`} className="font-medium text-ink no-underline hover:underline">
+            {a.title}
+          </a>
+          <span className="text-[12px] text-ink-3">
+            {a.status === "open" ? `${fmtAgo(a.openedAt)}开始` : `${fmtTime(a.openedAt)} 开始，${fmtAgo(a.resolvedAt)}恢复`}
+            {a.notifyCount > 0 ? ` · 已推送 ${a.notifyCount} 次` : " · 没有推送（还没有接收预警的渠道）"}
+          </span>
+        </div>
+        {a.status === "open" && <p className="mt-0.5 text-[13px] leading-relaxed text-ink-2">{a.detail}</p>}
+      </div>
+    </li>
+  );
+}
+
+function AlertsPanel({ version }: { version: number }) {
+  const toast = useToast();
+  const { data, error, reload } = useApi<AlertsResponse>("/api/alerts", { refreshMs: 30_000 });
+  const [rules, setRules] = useState<AlertRules | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  useEffect(() => {
+    if (data && !rules) setRules(data.rules);
+  }, [data, rules]);
+  useEffect(() => {
+    if (version) void reload();
+  }, [version, reload]);
+  if (!data || !rules) return <Panel title="实时预警">{error ? <ErrorNote message={error} onRetry={() => void reload()} /> : <Spinner />}</Panel>;
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      setRules(await api.put<AlertRules>("/api/settings/alerts", rules));
+      toast("预警规则已保存，已按新规则检查一遍");
+      void reload();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const test = async () => {
+    setTesting(true);
+    try {
+      const r = await api.post<{ results: { channelName: string; ok: boolean; error: string | null }[] }>("/api/alerts/test");
+      const failed = r.results.filter((x) => !x.ok);
+      if (failed.length) toast(`${failed.length} 个渠道发送失败：${failed.map((f) => `${f.channelName}（${f.error}）`).join("；")}`, "error");
+      else toast(`测试预警已发到 ${r.results.map((x) => x.channelName).join("、")}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setTesting(false);
+    }
+  };
+  const setPart = <K extends "weibo" | "sources" | "collector">(k: K, patch: Partial<AlertRules[K]>) => setRules({ ...rules, [k]: { ...rules[k], ...patch } });
+
+  return (
+    <Panel
+      title={
+        <h2 id="alerts" className="flex items-center gap-2 text-[15px] font-semibold">
+          <Siren className="size-4 text-ink-2" aria-hidden />
+          实时预警
+        </h2>
+      }
+      actions={
+        <span className="text-[13px] text-ink-2">
+          {data.channels.length ? `推送到：${data.channels.map((c) => c.name).join("、")}` : <span className="text-mid">还没有接收预警的渠道</span>}
+        </span>
+      }
+    >
+      <div className="space-y-4 text-[14px]">
+        <p className="text-ink-2">系统出问题时立即推送到勾选了「系统预警」的渠道，不用打开后台才发现。每 30 秒检查一次；同一个问题只推送一次，恢复后再通知。</p>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <Toggle checked={rules.weibo.enabled} onChange={(v) => setPart("weibo", { enabled: v })} label="微博 Cookie 失效时预警" />
+            <span className="font-medium">微博 Cookie 失效</span>
+            <span className="text-ink-2">测试或采集时发现就推送；到期前</span>
+            <NumberInput value={rules.weibo.expiringDays} min={0} max={30} onChange={(n) => setPart("weibo", { expiringDays: n })} label="到期前几天提醒" />
+            <span className="text-ink-2">天提醒（0 = 不提醒）</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <Toggle checked={rules.sources.enabled} onChange={(v) => setPart("sources", { enabled: v })} label="信息源连续失败时预警" />
+            <span className="font-medium">信息源连续报错</span>
+            <span className="text-ink-2">同一个信息源连续失败</span>
+            <NumberInput value={rules.sources.streak} min={1} max={50} onChange={(n) => setPart("sources", { streak: n })} label="连续失败几次" />
+            <span className="text-ink-2">次（搜索型信息源每个项目每轮采集算一次）</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <Toggle checked={rules.collector.enabled} onChange={(v) => setPart("collector", { enabled: v })} label="本机采集器离线时预警" />
+            <span className="font-medium">本机采集器离线</span>
+            <span className="text-ink-2">超过</span>
+            <NumberInput value={rules.collector.minutes} min={10} max={1440} onChange={(n) => setPart("collector", { minutes: n })} label="多少分钟没有心跳算离线" />
+            <span className="text-ink-2">分钟没有心跳</span>
+            <label className="ml-1 inline-flex items-center gap-1.5 text-ink-2">
+              <input type="checkbox" className="size-4 accent-[var(--c-btn)]" checked={rules.collector.sites} onChange={(e) => setPart("collector", { sites: e.target.checked })} />
+              抖音、小红书登录失效或出现验证码也提醒
+            </label>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-line pt-3 text-ink-2">
+          <label className="inline-flex items-center gap-1.5">
+            <input type="checkbox" className="size-4 accent-[var(--c-btn)]" checked={rules.notifyRecovery} onChange={(e) => setRules({ ...rules, notifyRecovery: e.target.checked })} />
+            恢复时也通知
+          </label>
+          <span className="inline-flex items-center gap-1.5">
+            问题没解决时，每
+            <NumberInput value={rules.repeatHours} min={0} max={168} onChange={(n) => setRules({ ...rules, repeatHours: n })} label="每隔几小时再提醒" />
+            小时再提醒一次（0 = 只提醒一次）
+          </span>
+        </div>
+        {!data.channels.length && (
+          <p className="flex items-start gap-2 rounded-md border border-mid/50 bg-mid/8 px-3 py-2 text-[13px]">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-mid" aria-hidden />
+            还没有渠道接收系统预警：在下面的推送渠道里编辑或添加渠道，勾选「系统预警」。在那之前出现的预警也会记在这里，加了渠道后补发。
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <Button variant="primary" busy={saving} onClick={() => void save()}>
+            保存
+          </Button>
+          <Button busy={testing} disabled={!data.channels.length} icon={<Send className="size-4" aria-hidden />} onClick={() => void test()}>
+            发送测试预警
+          </Button>
+        </div>
+      </div>
+      <div className="-mx-4 mt-5 -mb-4 border-t border-line">
+        <h3 className="px-4 pt-3 pb-1 text-[13px] font-medium text-ink-2">
+          当前预警{data.open.length > 0 && <span className="tnum text-high">（{data.open.length}）</span>}
+        </h3>
+        {data.open.length ? (
+          <ul className="list-none divide-y divide-line p-0">
+            {data.open.map((a) => (
+              <AlertRow key={a.id} a={a} />
+            ))}
+          </ul>
+        ) : (
+          <p className="flex items-center gap-2 px-4 pb-3 text-[13px] text-ink-2">
+            <CircleCheck className="size-4 text-ok" aria-hidden />
+            一切正常，没有未恢复的预警。
+          </p>
+        )}
+        {data.recent.length > 0 && (
+          <details className="border-t border-line">
+            <summary className="cursor-pointer px-4 py-2.5 text-[13px] text-ink-2">最近 7 天已恢复的预警（{data.recent.length}）</summary>
+            <ul className="list-none divide-y divide-line border-t border-line p-0">
+              {data.recent.map((a) => (
+                <AlertRow key={a.id} a={a} />
+              ))}
+            </ul>
+          </details>
+        )}
+      </div>
+    </Panel>
   );
 }
 
@@ -128,10 +315,11 @@ function describe(ch: BriefChannelView, projectName: (id: number) => string): st
     ch.includeOverview ? "汇总简报" : null,
     ch.projects === "all" ? "全部项目的简报" : Array.isArray(ch.projects) && ch.projects.length ? `${ch.projects.map(projectName).join("、")}的简报` : null,
   ].filter(Boolean);
-  return `${periods} · ${scopes.join(" + ")}`;
+  const briefs = periods && scopes.length ? `${periods} · ${scopes.join(" + ")}` : "";
+  return [briefs, ch.alerts ? "系统预警" : ""].filter(Boolean).join("；") || "–";
 }
 
-function Channels() {
+function Channels({ onChanged }: { onChanged: () => void }) {
   const toast = useToast();
   const { projects } = useProjects();
   const list = useApi<BriefChannelView[]>("/api/brief-channels");
@@ -158,6 +346,7 @@ function Channels() {
     setRemoving(null);
     toast("渠道已删除");
     void list.reload();
+    onChanged();
   };
 
   return (
@@ -236,6 +425,7 @@ function Channels() {
         onSaved={() => {
           setEditing(null);
           void list.reload();
+          onChanged();
         }}
       />
       <Dialog
@@ -269,6 +459,7 @@ type Form = {
   includeOverview: boolean;
   projectsMode: "none" | "all" | "some";
   projectIds: number[];
+  alerts: boolean;
 };
 
 function toForm(ch: BriefChannelView | null): Form {
@@ -282,6 +473,7 @@ function toForm(ch: BriefChannelView | null): Form {
     includeOverview: ch?.includeOverview ?? true,
     projectsMode: !ch || ch.projects === "none" ? "none" : ch.projects === "all" ? "all" : "some",
     projectIds: ch && Array.isArray(ch.projects) ? ch.projects : [],
+    alerts: ch?.alerts ?? false,
   };
 }
 
@@ -313,6 +505,7 @@ function ChannelDialog({ channel, onClose, onSaved }: { channel: BriefChannelVie
       periods: form.periods,
       includeOverview: form.includeOverview,
       projects: form.projectsMode === "some" ? form.projectIds : form.projectsMode,
+      alerts: form.alerts,
     };
     try {
       if (existing) await api.put(`/api/brief-channels/${existing.id}`, payload);
@@ -369,7 +562,15 @@ function ChannelDialog({ channel, onClose, onSaved }: { channel: BriefChannelVie
         )}
         <div className="border-t border-line pt-4">
         <fieldset className="space-y-2.5">
-          <legend className="mb-1 text-[13px] font-medium">推送哪些简报</legend>
+          <legend className="mb-1 text-[13px] font-medium">推送哪些内容</legend>
+          <label className="flex items-start gap-2 text-[14px]">
+            <input type="checkbox" className="mt-1 size-4 accent-[var(--c-btn)]" checked={form.alerts} onChange={(e) => set("alerts", e.target.checked)} />
+            <span>
+              系统预警
+              <span className="block text-[12px] text-ink-3">微博 Cookie 失效、信息源连续报错、本机采集器离线时实时推送，适合发到运维或负责采集的同事的群</span>
+            </span>
+          </label>
+          <span className="block pt-1 text-[13px] text-ink-2">简报</span>
           <div className="flex flex-wrap gap-4 text-[14px]">
             {(["daily", "weekly"] as BriefPeriod[]).map((p) => (
               <label key={p} className="flex items-center gap-2">

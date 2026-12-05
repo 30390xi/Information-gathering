@@ -9,7 +9,18 @@ import { all, get, getSetting, nowIso, parseJson, run, setSetting } from "../db.
 import { encryptSecret, decryptSecret, randomToken } from "../lib/crypto.ts";
 import { deepseekKeyFromAi, getCookieHeader } from "../settings.ts";
 import { JSON_FIELDS } from "./extract.ts";
-import { isPlatform, isSourceType, SOURCE_TYPES, type Platform, type SourceInput, type SourceScope, type SourceType, type SourceView } from "../../shared/types.ts";
+import {
+  isPlatform,
+  isSourceType,
+  SOURCE_TYPES,
+  type CollectorSiteStatus,
+  type CollectorStatus,
+  type Platform,
+  type SourceInput,
+  type SourceScope,
+  type SourceType,
+  type SourceView,
+} from "../../shared/types.ts";
 
 export type SourceRow = {
   id: string;
@@ -168,6 +179,42 @@ export function collectorLastSeen(): string | null {
 
 export function markCollectorSeen(): void {
   setSetting("collector_last_seen", nowIso());
+}
+
+type StoredCollector = { heartbeatAt?: string; intervalMinutes?: number; sites?: Record<string, CollectorSiteStatus> };
+
+/**
+ * 新版本机采集器每 10 分钟发一次心跳（采集中也发），带上各平台的登录状态，离线能很快发现。
+ * 旧版采集器只在每轮开始时取任务（约 5 小时一次），没有心跳。
+ */
+export function recordCollectorHeartbeat(body: Record<string, unknown>): CollectorStatus {
+  const prev = getSetting<StoredCollector>("collector_status", {});
+  const minutes = Number(body.intervalMinutes);
+  const sites: Record<string, CollectorSiteStatus> = { ...(prev.sites ?? {}) };
+  if (body.sites && typeof body.sites === "object") {
+    for (const [site, v] of Object.entries(body.sites as Record<string, unknown>)) {
+      if (!/^[a-z]{2,12}$/.test(site) || !v || typeof v !== "object") continue;
+      const o = v as Record<string, unknown>;
+      sites[site] = {
+        ok: o.ok !== false,
+        error: typeof o.error === "string" && o.error ? o.error.slice(0, 120) : null,
+        at: typeof o.at === "string" && !Number.isNaN(Date.parse(o.at)) ? new Date(o.at).toISOString() : nowIso(),
+      };
+    }
+  }
+  const next: StoredCollector = {
+    heartbeatAt: nowIso(),
+    intervalMinutes: Number.isFinite(minutes) && minutes >= 1 && minutes <= 240 ? Math.round(minutes) : prev.intervalMinutes ?? 10,
+    sites,
+  };
+  setSetting("collector_status", next);
+  markCollectorSeen();
+  return collectorStatus();
+}
+
+export function collectorStatus(): CollectorStatus {
+  const s = getSetting<StoredCollector>("collector_status", {});
+  return { lastSeenAt: collectorLastSeen(), heartbeatAt: s.heartbeatAt ?? null, intervalMinutes: s.intervalMinutes ?? null, sites: s.sites ?? {} };
 }
 
 /** 源当前能不能用（缺 Cookie、缺密钥、本机采集器没连上等），用于界面提示与跳过采集。 */

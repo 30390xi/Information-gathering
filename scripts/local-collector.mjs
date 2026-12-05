@@ -6,7 +6,8 @@
 //   node scripts/local-collector.mjs login douyin   打开浏览器，扫码登录抖音（只需一次）
 //   node scripts/local-collector.mjs login xhs      同上，小红书
 //   node scripts/local-collector.mjs run            立即跑一轮
-//   node scripts/local-collector.mjs serve          常驻运行，每 INTERVAL_HOURS 小时一轮
+//   node scripts/local-collector.mjs serve          常驻运行，每 INTERVAL_HOURS 小时一轮；每 10 分钟发一次心跳，
+//                                                  离线或平台登录失效时舆情系统会推送预警
 //
 // 环境变量：
 //   SERVER_URL      舆情系统地址，例如 http://192.168.1.10:8788（必填）
@@ -39,6 +40,7 @@ const CHANNEL = process.env.CHROME_CHANNEL === "bundled" ? undefined : process.e
 const HEADLESS = process.env.HEADLESS === "1";
 const INTERVAL_HOURS = Math.max(Number(process.env.INTERVAL_HOURS || 5), 1);
 const PER_QUERY = Math.min(Math.max(Number(process.env.PER_QUERY || 20), 5), 50);
+const HEARTBEAT_MINUTES = 10;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const jitter = (min, max) => sleep(min + Math.random() * (max - min));
@@ -80,6 +82,25 @@ async function call(path, init = {}) {
   }
   if (!res.ok) throw new Error(`${path} 返回 ${res.status}：${data?.error?.message || text.slice(0, 120)}`);
   return data;
+}
+
+/** 各平台最近一次采集的状态，随心跳上报：登录失效、出现验证码时舆情系统会推送预警 */
+const siteStatus = {};
+let heartbeatSupported = true;
+
+/** 心跳：告诉舆情系统采集器还在运行（采集中也照常发） */
+async function heartbeat() {
+  if (!heartbeatSupported || !SERVER || !API_KEY) return;
+  try {
+    await call("/open/v1/collector/heartbeat", { method: "POST", body: JSON.stringify({ intervalMinutes: HEARTBEAT_MINUTES, sites: siteStatus }) });
+  } catch (err) {
+    if (/ 404：/.test(err.message)) {
+      heartbeatSupported = false;
+      log("舆情系统版本较旧，不支持心跳，已停用心跳（不影响采集）");
+    } else {
+      log(`心跳发送失败：${err.message}`);
+    }
+  }
 }
 
 async function push(task, query, items) {
@@ -300,6 +321,7 @@ async function runOnce() {
         if (stopped.has(task.site)) break;
         try {
           const items = await SEARCH[task.site](page, query);
+          siteStatus[task.site] = { ok: true, error: null, at: new Date().toISOString() };
           const r = await push(task, query, items);
           summary.searches += 1;
           summary.items += items.length;
@@ -311,6 +333,8 @@ async function runOnce() {
           log(`[${task.site}] ${task.projectName}「${query}」失败：${err.message}`);
           if (err.blocked) {
             stopped.add(task.site);
+            siteStatus[task.site] = { ok: false, error: err.message, at: new Date().toISOString() };
+            void heartbeat();
             log(`[${task.site}] ${err.message}，本轮停止采集该平台。请运行 login ${task.site} 重新登录或手动完成验证。`);
           }
         }
@@ -321,10 +345,13 @@ async function runOnce() {
     await ctx.close().catch(() => undefined);
   }
   log(`本轮结束：搜索 ${summary.searches} 次，抓到 ${summary.items} 条，新增 ${summary.inserted}，命中项目 ${summary.matched}，失败 ${summary.failed}`);
+  await heartbeat();
 }
 
 async function serve() {
-  log(`常驻运行，每 ${INTERVAL_HOURS} 小时一轮。按 Ctrl+C 退出。`);
+  log(`常驻运行，每 ${INTERVAL_HOURS} 小时一轮，每 ${HEARTBEAT_MINUTES} 分钟发一次心跳。按 Ctrl+C 退出。`);
+  await heartbeat();
+  setInterval(() => void heartbeat(), HEARTBEAT_MINUTES * 60_000);
   for (;;) {
     try {
       await runOnce();

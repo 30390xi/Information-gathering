@@ -1,11 +1,12 @@
 /**
- * 定时任务：每 30 秒看一次哪些项目、订阅源到期了，到点的舆情简报（日报 / 周报）也在这里触发；
+ * 定时任务：每 30 秒看一次哪些项目、订阅源到期了，到点的舆情简报（日报 / 周报）和实时预警也在这里触发；
  * 顺带推进正文抓取与 AI 研判队列；每天清理一次过期数据。
  */
 import { all, nowIso, run } from "../db.ts";
 import { getCollectSettings } from "../settings.ts";
 import { kickAi, startAiWorker, stopAiWorker } from "../ai/sentiment.ts";
 import { briefTick, recoverBriefs } from "../brief/service.ts";
+import { evaluateAlerts } from "../alerts/engine.ts";
 import { drainContentQueue } from "./content.ts";
 import { rematchItem, runFeed, runProject, setRunnerHooks } from "./runner.ts";
 import { runningFeeds, runningProjects, setSchedulerOn } from "./state.ts";
@@ -55,6 +56,8 @@ export function tick(now = new Date()): void {
   } catch (err) {
     console.error("[brief] 定时简报出错:", err instanceof Error ? err.message : err);
   }
+  // 实时预警：Cookie 失效、信息源连续失败、采集器离线
+  void evaluateAlerts(now);
 }
 
 /** 过期数据清理：按设置的保留天数删舆情；没有被任何项目命中的内容只留 30 天（用于去重）。 */

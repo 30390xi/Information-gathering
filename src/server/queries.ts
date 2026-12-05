@@ -6,6 +6,7 @@ import { aiReady, cookieStatus, getAiSettings } from "./settings.ts";
 import { LABEL_SQL, dailyBuckets, listProjects, toProjectViews } from "./collect/projects.ts";
 import { collectorLastSeen, listSources, sourceAvailability } from "./collect/sources.ts";
 import { isSchedulerOn } from "./collect/state.ts";
+import { openAlerts } from "./alerts/engine.ts";
 import { toCsv } from "./lib/csv.ts";
 import {
   PLATFORM_LABEL,
@@ -415,6 +416,7 @@ export function overview(): OverviewResponse {
         const w = cookieStatus().weibo;
         return w.configured ? w : null;
       })(),
+      alerts: openAlerts(),
     },
   };
 }

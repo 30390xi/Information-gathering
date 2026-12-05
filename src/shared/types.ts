@@ -332,6 +332,8 @@ export type OverviewResponse = {
     scheduler: boolean;
     /** 配置了微博 Cookie 时的账号状态（到期提醒） */
     weibo: WeiboAccountStatus | null;
+    /** 还没恢复的系统预警 */
+    alerts: AlertView[];
   };
 };
 
@@ -583,6 +585,8 @@ export type BriefChannelView = {
   /** 是否推送全部项目的汇总简报 */
   includeOverview: boolean;
   projects: BriefProjectFilter;
+  /** 接收系统预警（Cookie 失效、信息源连续失败、采集器离线……） */
+  alerts: boolean;
   lastAt: string | null;
   lastOk: boolean | null;
   lastError: string | null;
@@ -697,3 +701,62 @@ export type WeiboAccountStatus = {
 
 export type CookieStatusView = { weibo: WeiboAccountStatus };
 
+/* ------------------------------------------------------------------ *
+ * 实时预警
+ * ------------------------------------------------------------------ */
+
+export type AlertKind = "weibo_invalid" | "weibo_expiring" | "source_failing" | "collector_offline" | "collector_site";
+/** critical = 已经影响采集；warning = 需要留意（快到期、某个源在报错） */
+export type AlertLevel = "critical" | "warning";
+
+export type AlertRules = {
+  /** 微博 Cookie 失效（测试或采集时发现）；expiringDays：到期前几天提醒，0 = 不提醒 */
+  weibo: { enabled: boolean; expiringDays: number };
+  /** 信息源连续失败达到 streak 次 */
+  sources: { enabled: boolean; streak: number };
+  /** 本机采集器超过 minutes 分钟没有心跳；sites：抖音、小红书登录失效或出现验证码也提醒 */
+  collector: { enabled: boolean; minutes: number; sites: boolean };
+  /** 恢复时也通知 */
+  notifyRecovery: boolean;
+  /** 问题一直没解决时，每隔几小时再提醒一次；0 = 只提醒一次 */
+  repeatHours: number;
+};
+
+export type AlertView = {
+  id: number;
+  kind: AlertKind;
+  /** 信息源 id、平台（douyin / xhs）等；整体性的问题为空 */
+  target: string;
+  level: AlertLevel;
+  status: "open" | "resolved";
+  title: string;
+  detail: string;
+  openedAt: string;
+  lastNotifiedAt: string | null;
+  notifyCount: number;
+  resolvedAt: string | null;
+  /** 去处理的后台页面（站内路径，例如 /settings/accounts） */
+  path: string;
+  /** 设置了系统访问地址时的完整链接（推送消息里用） */
+  link: string | null;
+  pushLog: BriefPushResult[];
+};
+
+export type CollectorSiteStatus = { ok: boolean; error: string | null; at: string };
+
+/** 本机采集器的状态：取任务的时间、心跳（新版采集器每 10 分钟一次）、各平台的登录状态 */
+export type CollectorStatus = {
+  lastSeenAt: string | null;
+  heartbeatAt: string | null;
+  intervalMinutes: number | null;
+  sites: Record<string, CollectorSiteStatus>;
+};
+
+export type AlertsResponse = {
+  rules: AlertRules;
+  open: AlertView[];
+  /** 最近 7 天恢复了的 */
+  recent: AlertView[];
+  /** 勾选了「系统预警」的启用渠道 */
+  channels: { id: number; name: string }[];
+};

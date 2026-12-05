@@ -189,7 +189,7 @@ AI 研判完成、人工校正分数或备注、在后台删除或恢复时，�
 
 - `status`：`generating` 生成中 / `ready` 已生成 / `failed` 失败（看 `error`）；`trigger`：`manual` 手动 / `schedule` 定时 / `api` 接口。
 - `partial`：统计区间还没结束（例如「今天截至现在」）。
-- `url`：后台查看地址，在「系统设置 → 简报推送」填了系统访问地址时才有。
+- `url`：后台查看地址，在「系统设置 → 推送与预警」填了系统访问地址时才有。
 
 ### `GET /briefs/latest`
 
@@ -229,9 +229,9 @@ AI 研判完成、人工校正分数或备注、在后台删除或恢复时，�
 
 返回 `{ "data": <与 GET /briefs/{id} 相同> }`。
 
-### 简报推送到自家平台（Webhook）
+### 推送到自家平台（Webhook）
 
-在「系统设置 → 简报推送」添加「自定义 Webhook」渠道后，按推送规则生成的简报会 POST 到你的地址：
+在「系统设置 → 推送与预警」添加「自定义 Webhook」渠道后，按推送规则生成的简报会 POST 到你的地址：
 
 ```http
 POST <你的地址>
@@ -242,7 +242,33 @@ X-Yuqing-Signature: sha256=<HMAC-SHA256(签名密钥, 请求体) 的十六进制
 { "event": "brief.ready", "sentAt": "2026-12-05T00:01:02.000Z", "brief": { ...与 GET /briefs/{id} 的 data 相同 } }
 ```
 
-在后台点「测试」时发送 `{ "event": "ping", "sentAt": "...", "message": "..." }`。返回 2xx 即视为成功；超时 15 秒。没填签名密钥时不带 `X-Yuqing-Signature`。校验签名（Node.js）：
+渠道勾选了「系统预警」时，还会收到实时预警（微博 Cookie 失效或快到期、信息源连续失败、本机采集器离线、采集器的平台登录失效），请求头和签名方式相同：
+
+```json
+{
+  "event": "alert.opened",
+  "sentAt": "2026-12-05T10:43:30.000Z",
+  "alert": {
+    "id": 7,
+    "kind": "source_failing",
+    "target": "so360",
+    "level": "warning",
+    "status": "open",
+    "title": "信息源「360 新闻」连续失败 3 次",
+    "detail": "最近一次的错误：HTTP 503 Service Unavailable",
+    "openedAt": "2026-12-05T10:43:30.000Z",
+    "resolvedAt": null,
+    "path": "/sources/so360",
+    "link": "http://10.0.0.8:8788/#/sources/so360"
+  }
+}
+```
+
+- `event`：`alert.opened` 出现（或从提醒升级为预警）、`alert.repeat` 一直没恢复按间隔再提醒、`alert.resolved` 已恢复、`alert.test` 后台点「发送测试预警」；
+- `kind`：`weibo_invalid` 微博 Cookie 失效、`weibo_expiring` 微博 Cookie 快到期或已过期、`source_failing` 信息源连续失败（`target` 是信息源 id）、`collector_offline` 本机采集器离线、`collector_site` 采集器的平台登录失效或出现验证码（`target` 是 `douyin` / `xhs`）；
+- `level`：`critical` 已经影响采集、`warning` 需要留意。同一个问题（`kind` + `target`）从出现到恢复是同一个 `id`。
+
+在后台点渠道的「测试」时发送 `{ "event": "ping", "sentAt": "...", "message": "..." }`。返回 2xx 即视为成功；超时 15 秒。没填签名密钥时不带 `X-Yuqing-Signature`。校验签名（Node.js）：
 
 ```js
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -297,4 +323,21 @@ function verify(rawBody, header, secret) {
 
 ```json
 { "data": [{ "site": "douyin", "sourceId": "douyin", "projectId": 1, "projectName": "九寨沟", "queries": ["九寨沟", "九寨沟 门票"] }] }
+```
+
+### `POST /open/v1/collector/heartbeat`（需要 `ingest` 权限）
+
+本机采集器心跳。新版采集器每 10 分钟发一次（采集中也照常发），系统据此判断采集器是否在线，离线或平台登录失效时推送实时预警。自己写的采集程序也可以调用。
+
+```json
+{ "intervalMinutes": 10, "sites": { "douyin": { "ok": false, "error": "登录已失效", "at": "2026-12-05T10:43:00Z" }, "xhs": { "ok": true } } }
+```
+
+- `intervalMinutes`：心跳间隔（分钟）。超过 3 个间隔、且超过预警规则里设置的分钟数（默认 30）没收到心跳，就判为离线；
+- `sites`：各平台最近一次采集的状态，`ok: false` 时推送「本机采集器：抖音登录已失效」之类的提醒；没带的平台保持上次的状态。
+
+返回：
+
+```json
+{ "data": { "ok": true, "serverTime": "2026-12-05T10:43:01.000Z", "heartbeatAt": "2026-12-05T10:43:01.000Z" } }
 ```

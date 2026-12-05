@@ -301,7 +301,7 @@ export function BriefsPage({ projectId }: { projectId?: number }) {
             </Button>
           }
         >
-          {projectId ? "为这个项目生成日报或周报；也可以在「系统设置 → 简报推送」里开启项目简报的定时生成。" : "到点会自动生成汇总日报和周报，也可以现在手动生成。"}
+          {projectId ? "为这个项目生成日报或周报；也可以在「系统设置 → 推送与预警」里开启项目简报的定时生成。" : "到点会自动生成汇总日报和周报，也可以现在手动生成。"}
         </Empty>
       )}
       {list.data && list.data.items.length > 0 && (

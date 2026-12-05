@@ -92,7 +92,7 @@ export function buildMenu(projects: ProjectView[]): MenuNode[] {
         { key: "settings-collect", title: "采集与保留", icon: SlidersHorizontal, path: "/settings/collect" },
         { key: "settings-accounts", title: "平台账号", icon: KeyRound, path: "/settings/accounts" },
         { key: "settings-collector", title: "本机采集器", icon: Monitor, path: "/settings/collector" },
-        { key: "settings-brief", title: "简报推送", icon: Send, path: "/settings/brief" },
+        { key: "settings-brief", title: "推送与预警", icon: Send, path: "/settings/brief" },
         { key: "api", title: "开放接口", icon: Plug, path: "/api" },
       ],
     },

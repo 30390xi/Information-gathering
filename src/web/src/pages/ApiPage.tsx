@@ -21,6 +21,7 @@ const ENDPOINTS: [string, string, string][] = [
   ["POST", "/briefs", "按需生成简报：{ period, projectId?, endDay?, wait?, push? }"],
   ["POST", "/ingest", "推送内容（需要「推送」权限），供采购的数据服务或本机采集器使用"],
   ["GET", "/collector/tasks", "本机采集器的任务清单（需要「推送」权限）"],
+  ["POST", "/collector/heartbeat", "本机采集器心跳（需要「推送」权限）：报告在线和各平台登录状态，离线或登录失效时触发实时预警"],
 ];
 
 export function ApiPage() {
