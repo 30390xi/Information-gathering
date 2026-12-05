@@ -12,6 +12,8 @@ import {
   getAiSettings,
   getBriefSchedule,
   getCollectSettings,
+  getCookieHeader,
+  saveWeiboCheck,
   updateAiPricing,
   setCookie,
   updateAiSettings,
@@ -52,6 +54,7 @@ import {
   listItems,
 } from "../queries.ts";
 import { batchItems, batchMentions } from "../manage.ts";
+import { checkWeiboAccount } from "../collect/search/weibo-account.ts";
 import { createBrief, parseBriefRequest, regenerateBrief } from "../brief/service.ts";
 import { deleteBrief, getBrief, listBriefs } from "../brief/store.ts";
 import { createChannel, deleteChannel, getChannel, listChannels, pushBrief, testChannel, updateChannel, validateChannelInput } from "../brief/push.ts";
@@ -439,6 +442,13 @@ export function registerAdminRoutes(app: Hono): void {
         ...(b.retentionDays !== undefined ? { retentionDays: Number(b.retentionDays) } : {}),
       }),
     );
+  });
+
+  app.post("/api/settings/cookies/test", async (c) => {
+    const before = cookieStatus().weibo;
+    if (!before.configured) return fail(c, "还没有保存微博 Cookie");
+    const r = await checkWeiboAccount(baseHttp(), getCookieHeader("weibo"));
+    return c.json(saveWeiboCheck({ ...r, checkedAt: new Date().toISOString(), via: "manual" }, before.updatedAt));
   });
 
   app.put("/api/settings/cookies", async (c) => {

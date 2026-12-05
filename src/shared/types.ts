@@ -330,6 +330,8 @@ export type OverviewResponse = {
     failingSources: { id: string; name: string; error: string | null }[];
     collector: { lastSeenAt: string | null };
     scheduler: boolean;
+    /** 配置了微博 Cookie 时的账号状态（到期提醒） */
+    weibo: WeiboAccountStatus | null;
   };
 };
 
@@ -659,3 +661,39 @@ export type AiUsageStats = {
   missingPrice: string[];
   pricing: AiPricing;
 };
+
+/* ------------------------------------------------------------------ *
+ * 平台账号（微博 Cookie）
+ * ------------------------------------------------------------------ */
+
+/** 最近一次检查微博 Cookie 的结果（设置页「测试连接」或采集时发现） */
+export type WeiboCheck = {
+  /** 能用来采集：搜索接口返回 ok=1 */
+  ok: boolean;
+  /** 是否登录了账号；false = 访客身份（访客暂时也能搜，但随时可能被限制）；null = 判断不了 */
+  loggedIn: boolean | null;
+  uid: string | null;
+  nickname: string | null;
+  /** 测试时搜索返回的条数 */
+  searchCount: number | null;
+  error: string | null;
+  checkedAt: string;
+  /** manual = 设置页测试；collect = 采集时发现 */
+  via: "manual" | "collect";
+};
+
+export type WeiboAccountStatus = {
+  configured: boolean;
+  names: string[];
+  /** 包含核心登录凭证 SUB */
+  hasAuth: boolean;
+  updatedAt: string | null;
+  /** 登录时间（Cookie 里的 SSOLoginState） */
+  loginAt: string | null;
+  /** 预计到期时间（Cookie-Editor 导出里 SUB 的到期时间，或 Cookie 里的 ALF） */
+  expiresAt: string | null;
+  check: WeiboCheck | null;
+};
+
+export type CookieStatusView = { weibo: WeiboAccountStatus };
+

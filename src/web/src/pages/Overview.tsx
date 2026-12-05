@@ -2,7 +2,7 @@ import { useState } from "react";
 import { CircleAlert, ExternalLink, FileText, Plus } from "lucide-react";
 import type { OverviewResponse, ProjectView } from "../../../shared/types.ts";
 import { useApi } from "../lib/hooks.ts";
-import { fmtAgo, fmtNum, fmtTime, todayLabel } from "../lib/format.ts";
+import { daysUntil, fmtAgo, fmtNum, fmtTime, todayLabel } from "../lib/format.ts";
 import { navigate } from "../lib/router.ts";
 import { Waveform } from "../charts.tsx";
 import { Button, ErrorNote, Panel, RiskTag, Spinner, StatusMark, STATUS_META, ToneSwatch, cx, projectStatus, toneOf, ScoreTile, type ProjectStatus } from "../ui.tsx";
@@ -205,6 +205,7 @@ function Health({ data }: { data: OverviewResponse }) {
         <Row label="AI 研判" ok={h.aiReady} value={h.aiReady ? h.aiModel ?? "已就绪" : "未配置"} href="#/settings/ai" />
         <Row label="定时采集" ok={h.scheduler} value={h.scheduler ? "运行中" : "未开启"} />
         <Row label="本机采集器" ok={Boolean(collectorOk)} value={h.collector.lastSeenAt ? `${fmtAgo(h.collector.lastSeenAt)}连接` : "未连接（抖音、小红书需要它）"} href="#/settings/collector" />
+        {h.weibo && <WeiboRow w={h.weibo} />}
       </dl>
       {h.failingSources.length > 0 && (
         <div className="mt-4 border-t border-line pt-3">
@@ -223,6 +224,24 @@ function Health({ data }: { data: OverviewResponse }) {
       )}
     </Panel>
   );
+}
+
+/** 微博账号：失效、访客身份、快到期（7 天内）时提醒 */
+function WeiboRow({ w }: { w: NonNullable<OverviewResponse["health"]["weibo"]> }) {
+  const c = w.check;
+  const left = w.expiresAt ? daysUntil(w.expiresAt) : null;
+  let ok = false;
+  let value: string;
+  if (left !== null && left <= 0) value = "Cookie 已过期";
+  else if (!c) value = "还没测试连接";
+  else if (!c.ok) value = "Cookie 已失效";
+  else if (c.loggedIn === false) value = "访客身份，建议换登录 Cookie";
+  else if (left !== null && left <= 7) value = `${left} 天后到期`;
+  else {
+    ok = true;
+    value = c.nickname ?? "正常";
+  }
+  return <Row label="微博账号" ok={ok} value={value} href="#/settings/accounts" />;
 }
 
 function Row({ label, ok, value, href }: { label: string; ok: boolean; value: string; href?: string }) {

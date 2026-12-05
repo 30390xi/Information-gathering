@@ -8,6 +8,8 @@ import { decryptSecret, encryptSecret, maskSecret } from "./lib/crypto.ts";
 import {
   AI_PRESETS,
   BUILTIN_MODEL_PRICES,
+  type CookieStatusView,
+  type WeiboCheck,
   BUILTIN_TOOL_PRICES,
   type AiPricing,
   type AiSettingsView,
@@ -351,35 +353,72 @@ export function updateBriefSchedule(patch: Record<string, unknown>): BriefSchedu
  * ------------------------------------------------------------------ */
 
 export type CookieSite = "weibo";
-type StoredCookies = Partial<Record<CookieSite, { enc: string; names: string[]; updatedAt: string }>>;
+type StoredWeibo = {
+  enc: string;
+  names: string[];
+  updatedAt: string;
+  /** 保存时从 Cookie 里解析出的登录 / 到期时间（Cookie-Editor 导出的到期时间只在保存时拿得到） */
+  loginAt?: string | null;
+  expiresAt?: string | null;
+  check?: WeiboCheck | null;
+};
+type StoredCookies = Partial<Record<CookieSite, StoredWeibo>>;
 
-export type CookieStatus = Record<CookieSite, { configured: boolean; names: string[]; hasAuth: boolean; updatedAt: string | null }>;
+export type CookieStatus = CookieStatusView;
 
 // SUB 是 HttpOnly 的核心登录凭证，单靠非 HttpOnly 的 SUBP（如 document.cookie 读出的）无法通过微博鉴权
 const AUTH_HINT: Record<CookieSite, RegExp> = { weibo: /^SUB$/ };
 
-/** 接受浏览器复制的 Cookie 请求头（可带「Cookie:」前缀），或 Cookie-Editor 导出的 JSON 数组 */
-export function normalizeCookieInput(raw: string): { header: string; names: string[] } {
-  const text = raw.trim().replace(/^cookie\s*:\s*/i, "").trim();
+/** Unix 秒（可能带「02_」之类的前缀）→ ISO；只认前后 3 年内的，避免把别的数字当成时间 */
+function unixSecondsToIso(v: unknown, now = Date.now()): string | null {
+  const raw = typeof v === "number" ? String(Math.floor(v)) : typeof v === "string" ? v : "";
+  const digits = /(\d{10})/.exec(raw)?.[1];
+  if (!digits) return null;
+  const ms = Number(digits) * 1000;
+  return Math.abs(ms - now) < 3 * 365 * 86_400_000 ? new Date(ms).toISOString() : null;
+}
+
+/**
+ * 微博 Cookie 里的时间：SSOLoginState 是登录时间，ALF 是预计到期时间（都是 Unix 秒）；
+ * Cookie-Editor 导出的 JSON 里 SUB 自带 expirationDate。两个到期时间都有时取更早的。
+ */
+export function weiboCookieDates(pairs: Map<string, string>, subExpiry: unknown = null): { loginAt: string | null; expiresAt: string | null } {
+  const alf = unixSecondsToIso(pairs.get("ALF"));
+  const sub = unixSecondsToIso(subExpiry);
+  const expiresAt = alf && sub ? (alf < sub ? alf : sub) : alf ?? sub;
+  return { loginAt: unixSecondsToIso(pairs.get("SSOLoginState")), expiresAt };
+}
+
+function parsePairs(header: string): Map<string, string> {
   const pairs = new Map<string, string>();
+  for (const seg of header.split(";")) {
+    const eq = seg.indexOf("=");
+    if (eq <= 0) continue;
+    const name = seg.slice(0, eq).trim();
+    const value = seg.slice(eq + 1).trim().replace(/^"(.*)"$/, "$1");
+    if (name && value) pairs.set(name, value);
+  }
+  return pairs;
+}
+
+/** 接受浏览器复制的 Cookie 请求头（可带「Cookie:」前缀），或 Cookie-Editor 导出的 JSON 数组 */
+export function normalizeCookieInput(raw: string): { header: string; names: string[]; loginAt: string | null; expiresAt: string | null } {
+  const text = raw.trim().replace(/^cookie\s*:\s*/i, "").trim();
+  let pairs = new Map<string, string>();
+  let subExpiry: unknown = null;
   if (text.startsWith("[")) {
     try {
-      const arr = JSON.parse(text) as { name?: unknown; value?: unknown }[];
-      for (const c of arr) if (typeof c?.name === "string" && typeof c.value === "string" && c.name && c.value) pairs.set(c.name, c.value);
+      const arr = JSON.parse(text) as { name?: unknown; value?: unknown; expirationDate?: unknown }[];
+      for (const c of arr) {
+        if (typeof c?.name === "string" && typeof c.value === "string" && c.name && c.value) pairs.set(c.name, c.value);
+        if (c?.name === "SUB") subExpiry = c.expirationDate ?? null;
+      }
     } catch {
       /* 落到按分号解析 */
     }
   }
-  if (!pairs.size) {
-    for (const seg of text.split(";")) {
-      const eq = seg.indexOf("=");
-      if (eq <= 0) continue;
-      const name = seg.slice(0, eq).trim();
-      const value = seg.slice(eq + 1).trim().replace(/^"(.*)"$/, "$1");
-      if (name && value) pairs.set(name, value);
-    }
-  }
-  return { header: [...pairs].map(([k, v]) => `${k}=${v}`).join("; "), names: [...pairs.keys()] };
+  if (!pairs.size) pairs = parsePairs(text);
+  return { header: [...pairs].map(([k, v]) => `${k}=${v}`).join("; "), names: [...pairs.keys()], ...weiboCookieDates(pairs, subExpiry) };
 }
 
 export function getCookieHeader(site: CookieSite): string {
@@ -388,14 +427,18 @@ export function getCookieHeader(site: CookieSite): string {
 }
 
 export function cookieStatus(): CookieStatus {
-  const stored = getSetting<StoredCookies>("cookies", {});
-  const entry = stored.weibo;
+  const entry = getSetting<StoredCookies>("cookies", {}).weibo;
+  // 早先保存的 Cookie 没记时间：现场从 Cookie 里解析
+  const dates = entry && entry.loginAt === undefined ? weiboCookieDates(parsePairs(decryptOrEmpty(entry.enc))) : { loginAt: entry?.loginAt ?? null, expiresAt: entry?.expiresAt ?? null };
   return {
     weibo: {
       configured: Boolean(entry?.enc),
       names: (entry?.names ?? []).slice(0, 16),
       hasAuth: (entry?.names ?? []).some((n) => AUTH_HINT.weibo.test(n)),
       updatedAt: entry?.updatedAt ?? null,
+      loginAt: dates.loginAt,
+      expiresAt: dates.expiresAt,
+      check: entry?.check ?? null,
     },
   };
 }
@@ -405,10 +448,40 @@ export function setCookie(site: CookieSite, raw: string): CookieStatus {
   if (!raw.trim()) {
     delete stored[site];
   } else {
-    const { header, names } = normalizeCookieInput(raw);
+    const { header, names, loginAt, expiresAt } = normalizeCookieInput(raw);
     if (!header) throw new Error("Cookie 格式无法识别：请粘贴浏览器开发者工具里请求头的 Cookie 值");
-    stored[site] = { enc: encryptSecret(header), names, updatedAt: new Date().toISOString() };
+    // 换了 Cookie，上次的检查结果作废
+    stored[site] = { enc: encryptSecret(header), names, updatedAt: new Date().toISOString(), loginAt, expiresAt, check: null };
   }
   setSetting("cookies", stored);
   return cookieStatus();
+}
+
+/** 记下检查结果。cookieUpdatedAt：检查开始时 Cookie 的保存时间，检查期间换了 Cookie 就不覆盖新 Cookie 的状态 */
+export function saveWeiboCheck(check: WeiboCheck, cookieUpdatedAt?: string | null): CookieStatus {
+  const stored = getSetting<StoredCookies>("cookies", {});
+  const entry = stored.weibo;
+  if (entry && (cookieUpdatedAt === undefined || cookieUpdatedAt === entry.updatedAt)) {
+    stored.weibo = { ...entry, check };
+    setSetting("cookies", stored);
+  }
+  return cookieStatus();
+}
+
+/**
+ * 采集时的结果顺手更新账号状态：Cookie 失效（接口要求登录、返回登录页）记为失效；
+ * 之前是失效、这次搜到了，改回正常。网络错误不算 Cookie 的问题，不改。
+ */
+export function recordWeiboCollect(ok: boolean, error: string | null = null): void {
+  const entry = getSetting<StoredCookies>("cookies", {}).weibo;
+  if (!entry) return;
+  const prev = entry.check ?? null;
+  const now = new Date().toISOString();
+  if (!ok) {
+    if (!error || !/Cookie|登录|ok=-100/.test(error)) return;
+    if (prev && !prev.ok && prev.error === error) return;
+    saveWeiboCheck({ ok: false, loggedIn: prev?.loggedIn ?? null, uid: prev?.uid ?? null, nickname: prev?.nickname ?? null, searchCount: null, error, checkedAt: now, via: "collect" });
+  } else if (prev && !prev.ok) {
+    saveWeiboCheck({ ...prev, ok: true, error: null, checkedAt: now, via: "collect" });
+  }
 }

@@ -5,7 +5,7 @@
 import { config } from "../../config.ts";
 import { createHttp, type FetchOptions, type HttpClient } from "../../lib/http.ts";
 import { HostScheduler, hostKeyOf } from "../../lib/pool.ts";
-import { getCookieHeader } from "../../settings.ts";
+import { getCookieHeader, recordWeiboCollect } from "../../settings.ts";
 import { searchApi, type ListConfig } from "../fetchers.ts";
 import { deepseekKeyFor, type SourceRow } from "../sources.ts";
 import type { RawItem } from "../types.ts";
@@ -55,7 +55,17 @@ export async function executeSearch(source: SourceRow, query: string, limit: num
     case "bili":
       return searchBili(throttled("bilibili.com", 4_000), opts);
     case "weibo":
-      return searchWeibo(throttled("weibo.com", 6_000), getCookieHeader("weibo"), opts);
+      // 采集结果顺手更新「平台账号」里的 Cookie 状态（失效了在设置页和总览提示）
+      return searchWeibo(throttled("weibo.com", 6_000), getCookieHeader("weibo"), opts).then(
+        (items) => {
+          recordWeiboCollect(true);
+          return items;
+        },
+        (err: unknown) => {
+          recordWeiboCollect(false, err instanceof Error ? err.message : String(err));
+          throw err;
+        },
+      );
     case "api": {
       const cfg = source.config as unknown as ListConfig;
       return searchApi(throttled(hostKeyOf(cfg.url, source.id), 3_000), cfg, opts);

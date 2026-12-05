@@ -4,12 +4,14 @@ import type { Metrics } from "../../../shared/types.ts";
 import type { RawItem, SearchOptions } from "../types.ts";
 
 /**
- * 微博关键词搜索（PC 端 ajax 接口，需要 weibo.com 登录态 Cookie）。
+ * 微博关键词搜索（PC 端 ajax 接口，要带 weibo.com 的 Cookie）。
  *
  * 实测（2026-11/12）：
  * - `weibo.com/ajax/statuses/search?q=<词>&page=1` → `statuses[]` 每页约 50 条，按时间倒序；
  * - 移动端 `m.weibo.cn` 的接口不认 PC 端 Cookie（会跳访客登录），所以只走 PC ajax；
- * - Cookie 需含 SUB，过期后接口返回 ok≠1 或跳登录，要重新粘贴。
+ * - Cookie 需含 SUB；没有 Cookie 或失效时接口返回 `{"ok":-100,"url":"…/login.php…"}`，要重新粘贴；
+ * - 2026-12 实测访客 Cookie（没登录账号）目前也能搜到，但随时可能被限制，所以仍建议用登录后的 Cookie。
+ *   登录身份的检查见 weibo-account.ts。
  *
  * 微博没有标题：取正文第一句当标题，全文放摘要。
  * 营销号会把同一段文案转几十遍：按正文指纹合并，只留互动量最高的一条。
@@ -91,6 +93,7 @@ export async function searchWeibo(http: HttpClient, cookie: string, opts: Search
     // 登录失效时接口会返回登录页 HTML，JSON 解析失败
     throw new Error(/invalid JSON/i.test(msg) ? "微博 Cookie 已失效，请重新粘贴" : msg);
   });
+  if (res.data?.ok === -100) throw new Error("微博 Cookie 已失效（接口要求重新登录），请重新粘贴");
   if (res.data?.ok !== 1) throw new Error(`微博搜索失败：${res.data?.msg ?? "ok=" + String(res.data?.ok)}（Cookie 可能已失效）`);
   const list = res.data.statuses ?? [];
   const byId = new Map<string, RawItem>();

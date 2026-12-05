@@ -2,7 +2,7 @@
  * 读模型：舆情列表、详情、统计、总览、采集记录、导出。管理后台与开放接口共用。
  */
 import { all, get, nowIso, parseJson, run, type Param } from "./db.ts";
-import { aiReady, getAiSettings } from "./settings.ts";
+import { aiReady, cookieStatus, getAiSettings } from "./settings.ts";
 import { LABEL_SQL, dailyBuckets, listProjects, toProjectViews } from "./collect/projects.ts";
 import { collectorLastSeen, listSources, sourceAvailability } from "./collect/sources.ts";
 import { isSchedulerOn } from "./collect/state.ts";
@@ -411,6 +411,10 @@ export function overview(): OverviewResponse {
       failingSources,
       collector: { lastSeenAt: collectorLastSeen() },
       scheduler: isSchedulerOn(),
+      weibo: (() => {
+        const w = cookieStatus().weibo;
+        return w.configured ? w : null;
+      })(),
     },
   };
 }

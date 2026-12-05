@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
-import { CircleCheck, PlugZap, TriangleAlert } from "lucide-react";
-import type { AiSettingsView, CollectSettings } from "../../../shared/types.ts";
+import { CircleCheck, CircleX, Info, PlugZap, TriangleAlert } from "lucide-react";
+import type { AiSettingsView, CollectSettings, CookieStatusView, WeiboAccountStatus } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
 import type { SettingsSection } from "../lib/router.ts";
 import { useApi } from "../lib/hooks.ts";
-import { fmtAgo, fmtNum } from "../lib/format.ts";
-import { Button, ErrorNote, Field, Panel, Spinner, Toggle, useToast } from "../ui.tsx";
+import { daysUntil, fmtAgo, fmtDate, fmtNum } from "../lib/format.ts";
+import { Button, ErrorNote, Field, Panel, Spinner, Toggle, cx, useToast } from "../ui.tsx";
 import { BriefSettingsSection } from "./BriefSettings.tsx";
 import { AiUsagePanel } from "./AiUsage.tsx";
 
-type CookieStatus = { weibo: { configured: boolean; names: string[]; hasAuth: boolean; updatedAt: string | null } };
+type CookieStatus = CookieStatusView;
 type SettingsResponse = {
   ai: AiSettingsView;
   collect: CollectSettings;
@@ -221,57 +221,110 @@ function AccountsSection({ initial }: { initial: CookieStatus }) {
   const [status, setStatus] = useState(initial);
   const [cookie, setCookie] = useState("");
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const test = async () => {
+    setTesting(true);
+    try {
+      const next = await api.post<CookieStatus>("/api/settings/cookies/test");
+      setStatus(next);
+      const c = next.weibo.check;
+      if (!c) return;
+      if (!c.ok) toast(`微博 Cookie 无效：${c.error}`, "error");
+      else if (c.loggedIn === false) toast("能搜索，但这是访客身份，没有登录账号", "error");
+      else toast(c.nickname ? `连接正常：已登录「${c.nickname}」` : "连接正常，搜索接口可用");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setTesting(false);
+    }
+  };
   const save = async (value: string) => {
     setSaving(true);
     try {
       setStatus(await api.put<CookieStatus>("/api/settings/cookies", { weibo: value }));
       setCookie("");
-      toast(value ? "微博 Cookie 已保存" : "微博 Cookie 已清除");
+      toast(value ? "微博 Cookie 已保存，正在测试连接" : "微博 Cookie 已清除");
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err), "error");
+      return;
     } finally {
       setSaving(false);
     }
+    // 保存后马上测一次，不用等试抓或下一轮采集
+    if (value) await test();
   };
   const w = status.weibo;
   return (
     <section id="accounts" className="scroll-mt-20">
       <Panel title="微博">
         <p className="mb-3 text-[14px] text-ink-2">
-          微博搜索需要登录状态。建议用一个专门的小号：浏览器登录 weibo.com，按 F12 打开开发者工具，在「网络（Network）」里任选一个 weibo.com 的请求，复制「请求标头」里 Cookie 的整段值粘贴到下面（注意：不要用控制台 <code className="rounded bg-sunken px-1 text-[12px]">document.cookie</code> 获取，核心凭证 <code className="rounded bg-sunken px-1 text-[12px]">SUB</code> 为 HttpOnly 无法被脚本读取）。Cookie 一般几周到几个月会失效，失效后信息源页会提示。
+          微博搜索需要登录状态。建议用一个专门的小号：浏览器登录 weibo.com，按 F12 打开开发者工具，在「网络（Network）」里任选一个 weibo.com 的请求，复制「请求标头」里 Cookie 的整段值粘贴到下面（注意：不要用控制台 <code className="rounded bg-sunken px-1 text-[12px]">document.cookie</code> 获取，核心凭证 <code className="rounded bg-sunken px-1 text-[12px]">SUB</code> 为 HttpOnly 无法被脚本读取）。保存后会自动测试连接，之后也可以随时点「测试连接」。
         </p>
-        <p className="mb-3 text-[13px]">
-          {w.configured ? (
-            w.hasAuth ? (
-              <span className="inline-flex items-center gap-1.5">
-                <CircleCheck className="size-4 shrink-0 text-ok" aria-hidden />
-                已保存（{fmtAgo(w.updatedAt)}更新），包含登录凭证 SUB
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 text-high">
-                <TriangleAlert className="size-4 shrink-0" aria-hidden />
-                已保存（{fmtAgo(w.updatedAt)}更新），但缺少核心登录凭证 SUB（请勿用 document.cookie，改从 F12 网络请求头复制）
-              </span>
-            )
-          ) : (
-            <span className="text-ink-3">还没有配置，微博源会被跳过。</span>
-          )}
-        </p>
+        <WeiboStatus w={w} testing={testing} />
         <Field label="微博 Cookie">
           <textarea className="field font-mono text-[12px]" rows={3} value={cookie} onChange={(e) => setCookie(e.target.value)} placeholder="SUB=...; SUBP=...; ..." autoComplete="off" spellCheck={false} />
         </Field>
-        <div className="mt-3 flex gap-2">
-          <Button variant="primary" busy={saving} disabled={!cookie.trim()} onClick={() => void save(cookie)}>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button variant="primary" busy={saving} disabled={!cookie.trim() || testing} onClick={() => void save(cookie)}>
             保存 Cookie
           </Button>
           {w.configured && (
-            <Button variant="ghost" onClick={() => void save("")}>
+            <Button busy={testing} disabled={saving} icon={<PlugZap className="size-4" aria-hidden />} onClick={() => void test()}>
+              测试连接
+            </Button>
+          )}
+          {w.configured && (
+            <Button variant="ghost" disabled={saving || testing} onClick={() => void save("")}>
               清除
             </Button>
           )}
         </div>
       </Panel>
     </section>
+  );
+}
+
+/** 微博账号状态：最近一次检查的结果、登录与到期时间、缺少 SUB 的提醒 */
+function WeiboStatus({ w, testing }: { w: WeiboAccountStatus; testing: boolean }) {
+  if (!w.configured) return <p className="mb-3 text-[13px] text-ink-3">还没有配置，微博源会被跳过。</p>;
+  const c = w.check;
+  const when = c ? `${c.via === "collect" ? "采集时" : "测试于"}${fmtAgo(c.checkedAt)}` : "";
+  const line = (tone: "ok" | "warn" | "bad" | "info", children: React.ReactNode) => {
+    const Icon = tone === "ok" ? CircleCheck : tone === "bad" ? CircleX : tone === "warn" ? TriangleAlert : Info;
+    return (
+      <p className={cx("flex items-start gap-1.5", tone === "bad" && "text-high")}>
+        <Icon className={cx("mt-0.5 size-4 shrink-0", tone === "ok" ? "text-ok" : tone === "warn" ? "text-mid" : tone === "info" ? "text-ink-3" : "")} aria-hidden />
+        <span>{children}</span>
+      </p>
+    );
+  };
+  const left = w.expiresAt ? daysUntil(w.expiresAt) : null;
+  return (
+    <div role="status" className="mb-4 space-y-1.5 rounded-md border border-line bg-sunken px-3 py-2.5 text-[13px]">
+      {testing ? (
+        <Spinner label="正在测试连接：检查登录身份，并按采集的方式搜一次…" />
+      ) : !c ? (
+        line("info", <>已保存（{fmtAgo(w.updatedAt)}更新），还没有测试连接。</>)
+      ) : !c.ok ? (
+        line("bad", <>Cookie 无效：{c.error}（{when}）{c.nickname && <span className="text-ink-2">。上次登录的账号是「{c.nickname}」</span>}</>)
+      ) : c.loggedIn === false ? (
+        line("warn", <>能搜索，但这是<strong>访客身份</strong>，没有登录账号（{when}）。访客状态随时可能被微博限制，建议用小号登录 weibo.com 后重新复制 Cookie。</>)
+      ) : (
+        line(
+          "ok",
+          <>
+            连接正常：{c.nickname ? <>已登录「<strong>{c.nickname}</strong>」{c.uid && <span className="text-ink-3">（uid {c.uid}）</span>}</> : c.loggedIn ? "已登录" : "搜索接口可用（没能确认登录的账号）"}
+            ，搜索接口正常（{when}）
+          </>,
+        )
+      )}
+      {left !== null && w.expiresAt
+        ? left <= 0
+          ? line("bad", <>按 Cookie 里的到期时间，已于 {fmtDate(w.expiresAt)} 过期，请重新登录后粘贴。</>)
+          : line(left <= 7 ? "warn" : "info", <>{w.loginAt && <>登录于 {fmtDate(w.loginAt)}，</>}预计 {fmtDate(w.expiresAt)} 到期（还有 {left} 天）{left <= 7 && "，到期前请重新登录并粘贴"}。</>)
+        : line("info", <>{w.loginAt && <>登录于 {fmtDate(w.loginAt)}（{fmtAgo(w.loginAt)}）。</>}Cookie 里没有到期时间：微博登录一般能保持几周到几个月，系统每次采集都会检查，失效时会在这里和总览提示。</>)}
+      {!w.hasAuth && line("bad", <>缺少核心登录凭证 SUB（请勿用 document.cookie，改从 F12 网络请求头复制）。</>)}
+    </div>
   );
 }
 

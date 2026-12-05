@@ -113,3 +113,8 @@ export function todayDay(): string {
 export function weekdayOf(day: string): number {
   return new Date(`${day}T12:00:00+08:00`).getUTCDay() || 7;
 }
+
+/** 距离某个时刻还有几天（向上取整；已经过去为 0 或负数） */
+export function daysUntil(iso: string, now = Date.now()): number {
+  return Math.ceil((Date.parse(iso) - now) / 86_400_000);
+}

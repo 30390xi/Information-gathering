@@ -90,7 +90,7 @@ async function viaCurl(url: string, opts: FetchOptions, timeoutMs: number, proxy
     "-H",
     "accept: text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,*/*;q=0.8",
     "-w",
-    "\n__STATUS__%{http_code}\n__CT__%{content_type}\n__URL__%{url_effective}",
+    "\n__STATUS__%{http_code}\n__CT__%{content_type}\n__LOC__%{redirect_url}\n__URL__%{url_effective}",
   ];
   if (opts.redirect !== "manual") args.push("-L", "--max-redirs", "5");
   if (proxy) args.push("-x", proxy);
@@ -113,17 +113,20 @@ async function viaCurl(url: string, opts: FetchOptions, timeoutMs: number, proxy
       }
       const out = Buffer.concat(chunks);
       const text = out.toString("utf8");
-      const m = /\n__STATUS__(\d+)\n__CT__([^\n]*)\n__URL__(.*)$/s.exec(text);
+      const m = /\n__STATUS__(\d+)\n__CT__([^\n]*)\n__LOC__([^\n]*)\n__URL__(.*)$/s.exec(text);
       if (!m) {
         reject(new Error("curl 输出无法解析"));
         return;
       }
       const bodyBytes = out.subarray(0, out.length - Buffer.byteLength(m[0], "utf8"));
       const contentType = m[2] ?? "";
+      const headers = new Headers(contentType ? { "content-type": contentType } : {});
+      // 不跟随跳转（redirect: "manual"）时带上跳转地址，调用方据此判断（例如微博跳到登录页 = 没登录）
+      if (m[3]) headers.set("location", m[3]);
       resolve({
         status: Number(m[1]),
-        url: m[3] || url,
-        headers: new Headers(contentType ? { "content-type": contentType } : {}),
+        url: m[4] || url,
+        headers,
         bytes: bodyBytes,
         body: decode(bodyBytes, contentType),
         contentType,
