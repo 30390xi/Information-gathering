@@ -240,6 +240,27 @@ export function dailyBuckets(projectId: number | null, days: number, now = new D
   return [...map.values()];
 }
 
+export type WeekStats = ProjectView["stats"]["week"];
+export const emptyWeek = (): WeekStats => ({ positive: 0, neutral: 0, negative: 0, pending: 0, highRisk: 0 });
+
+/** 各项目近 7 天（往前推 7×24 小时，按发布时间）各情感条数与高风险条数，只计相关的。项目状态（预警 / 关注 / 平稳）按它判断 */
+export function weekStatsByProject(now = new Date()): Map<number, WeekStats> {
+  const weekAgo = new Date(now.getTime() - 7 * 86_400_000).toISOString();
+  const week = new Map<number, WeekStats>();
+  // 分组字段前的 + 号：让 SQLite 按时间范围走索引；不加的话它为了省掉分组排序会去扫全表（30 万条时 600ms 对 7ms）
+  for (const r of all<{ project_id: number; label: string; n: number; high: number }>(
+    `SELECT m.project_id, ${LABEL_SQL} AS label, COUNT(*) AS n, SUM(CASE WHEN m.risk = 'high' THEN 1 ELSE 0 END) AS high
+       FROM mentions m WHERE m.published_at >= ? AND m.deleted_at IS NULL GROUP BY +m.project_id, +${LABEL_SQL}`,
+    weekAgo,
+  )) {
+    const w = week.get(r.project_id) ?? emptyWeek();
+    if (r.label === "positive" || r.label === "neutral" || r.label === "negative" || r.label === "pending") w[r.label] += r.n;
+    if (r.label !== "irrelevant") w.highRisk += r.high;
+    week.set(r.project_id, w);
+  }
+  return week;
+}
+
 export function toProjectViews(rows: ProjectRow[], now = new Date()): ProjectView[] {
   if (!rows.length) return [];
   const dayAgo = new Date(now.getTime() - 86_400_000).toISOString();
@@ -255,19 +276,7 @@ export function toProjectViews(rows: ProjectRow[], now = new Date()): ProjectVie
       dayAgo,
     ).map((r) => [r.project_id, r]),
   );
-  const emptyWeek = () => ({ positive: 0, neutral: 0, negative: 0, pending: 0, highRisk: 0 });
-  const week = new Map<number, ProjectView["stats"]["week"]>();
-  // 分组字段前的 + 号：让 SQLite 按时间范围走索引；不加的话它为了省掉分组排序会去扫全表（30 万条时 600ms 对 7ms）
-  for (const r of all<{ project_id: number; label: string; n: number; high: number }>(
-    `SELECT m.project_id, ${LABEL_SQL} AS label, COUNT(*) AS n, SUM(CASE WHEN m.risk = 'high' THEN 1 ELSE 0 END) AS high
-       FROM mentions m WHERE m.published_at >= ? AND m.deleted_at IS NULL GROUP BY +m.project_id, +${LABEL_SQL}`,
-    weekAgo,
-  )) {
-    const w = week.get(r.project_id) ?? emptyWeek();
-    if (r.label === "positive" || r.label === "neutral" || r.label === "negative" || r.label === "pending") w[r.label] += r.n;
-    if (r.label !== "irrelevant") w.highRisk += r.high;
-    week.set(r.project_id, w);
-  }
+  const week = weekStatsByProject(now);
   const daily = dailyBucketsByProject(rows.map((p) => p.id), 14, now);
   const lastNegative = new Map<number, { id: number; title: string; publishedAt: string }>();
   for (const r of all<{ project_id: number; id: number; title: string; published_at: string }>(

@@ -1,6 +1,7 @@
 /**
  * 鉴权：
- *   - 管理后台：ADMIN_PASSWORD 登录后发签名 Cookie（7 天）。没设置密码时后台免登录（仅适合本机/内网试用）。
+ *   - 管理后台：ADMIN_PASSWORD 登录后发签名 Cookie，有效 7 天，期间有访问就自动续期（常驻的展示屏不会每周掉线），
+ *     7 天没访问才需要重新登录。没设置密码时后台免登录（仅适合本机/内网试用）。
  *   - 开放接口：Authorization: Bearer <API Key>，按权限（read / ingest）和项目范围校验。
  *     密钥只在创建时显示一次，库里只存 SHA-256 摘要。
  */
@@ -55,6 +56,14 @@ export function startSession(c: Context): void {
     path: "/",
     maxAge: SESSION_TTL_SEC,
   });
+}
+
+/** 滑动续期：会话签发超过一天、又有请求时，重新签发一个 7 天的（最多一天续一次） */
+export function refreshSession(c: Context): void {
+  if (!authRequired()) return;
+  const token = getCookie(c, SESSION_COOKIE);
+  const body = token ? verifySignedToken<{ sub: string; exp: number }>(token) : null;
+  if (body?.sub === "admin" && body.exp - Date.now() < (SESSION_TTL_SEC - 86_400) * 1000) startSession(c);
 }
 
 export function endSession(c: Context): void {

@@ -20,6 +20,7 @@ import { RunsPage } from "./pages/Runs.tsx";
 import { ApiPage } from "./pages/ApiPage.tsx";
 import { SettingsPage } from "./pages/Settings.tsx";
 import { BriefDetail, BriefsPage } from "./pages/Briefs.tsx";
+import { DisplayMode } from "./pages/Display.tsx";
 
 type ProjectsCtx = { projects: ProjectView[]; reload: () => Promise<void>; loading: boolean };
 const ProjectsContext = createContext<ProjectsCtx>({ projects: [], reload: async () => undefined, loading: true });
@@ -38,14 +39,20 @@ export function App() {
       </div>
     );
   }
-  return <ToastProvider>{auth.required && !auth.loggedIn ? <Login onDone={() => setAuth({ required: true, loggedIn: true })} /> : <Shell authRequired={auth.required} />}</ToastProvider>;
+  return <ToastProvider>{auth.required && !auth.loggedIn ? <Login onDone={() => setAuth({ required: true, loggedIn: true })} /> : <Main authRequired={auth.required} />}</ToastProvider>;
+}
+
+/** 展示模式单独占满屏幕（没有菜单和顶栏），其它页面套在后台布局里 */
+function Main({ authRequired }: { authRequired: boolean }) {
+  const { route, query } = useHashRoute();
+  if (route.name === "display") return <DisplayMode query={query} />;
+  return <Shell authRequired={authRequired} route={route} query={query} />;
 }
 
 const COLLAPSE_KEY = "yq_sidebar_collapsed";
 
 /** 布局：左侧菜单 + 右侧（顶部导航条 + 内容区） */
-function Shell({ authRequired }: { authRequired: boolean }) {
-  const { route, query } = useHashRoute();
+function Shell({ authRequired, route, query }: { authRequired: boolean; route: Exclude<Route, { name: "display" }>; query: URLSearchParams }) {
   const projects = useApi<ProjectView[]>("/api/projects", { refreshMs: 30_000 });
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSE_KEY) === "1");
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -106,7 +113,7 @@ function breadcrumbs(menu: MenuNode[], route: Route, projects: ProjectView[]): C
   return [home, ...trail, ...extra];
 }
 
-function Page({ route, query }: { route: Route; query: URLSearchParams }) {
+function Page({ route, query }: { route: Exclude<Route, { name: "display" }>; query: URLSearchParams }) {
   switch (route.name) {
     case "overview":
       return <Overview />;

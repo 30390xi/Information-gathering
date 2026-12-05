@@ -338,6 +338,41 @@ export type OverviewResponse = {
 };
 
 /* ------------------------------------------------------------------ *
+ * 展示模式（会议投屏、办公室副屏）
+ * ------------------------------------------------------------------ */
+
+/** 口碑波形可选的天数 */
+export const DISPLAY_DAYS = [7, 14, 30] as const;
+/** 自动刷新间隔（分钟） */
+export const DISPLAY_REFRESH_MINUTES = [1, 2, 3, 5] as const;
+
+export type DisplayProject = {
+  id: number;
+  name: string;
+  running: boolean;
+  lastRunAt: string | null;
+  /** 近 N 天按天（北京时间、按发布时间，旧 → 新），最后一天是今天；只计相关的 */
+  daily: DailyBucket[];
+  /** 今天的高风险条数 */
+  todayHighRisk: number;
+  /** 近 7 天的差评与高风险条数（项目状态：有高风险 = 预警，有差评 = 关注，和总览一致） */
+  week: { negative: number; highRisk: number };
+};
+
+export type DisplayResponse = {
+  generatedAt: string;
+  /** 服务启动时间。变了说明升级或重启过，常驻的展示页会整页刷新，换上新版本的页面 */
+  startedAt: string;
+  days: number;
+  /** 北京时间今天（YYYY-MM-DD） */
+  today: string;
+  /** 启用中的项目（或指定的几个），按项目列表的顺序 */
+  projects: DisplayProject[];
+  /** 这些项目近 7 天的差评，转载已折叠，新的在前 */
+  latestNegative: MentionView[];
+};
+
+/* ------------------------------------------------------------------ *
  * 采集记录、设置、开放接口密钥
  * ------------------------------------------------------------------ */
 

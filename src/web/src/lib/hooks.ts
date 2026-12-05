@@ -51,6 +51,47 @@ export function useApi<T>(path: string | null, opts: { refreshMs?: number } = {}
   return { data, error, loading, reload, setData };
 }
 
+/** 测量元素的宽和高（展示模式按可用空间排卡片、画图表） */
+export function useSize<E extends HTMLElement>(): [(el: E | null) => void, { width: number; height: number }] {
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const observer = useRef<ResizeObserver | null>(null);
+  const setRef = useCallback((el: E | null) => {
+    observer.current?.disconnect();
+    observer.current = null;
+    if (!el) return;
+    const read = (r: { width: number; height: number }) =>
+      setSize((s) => (s.width === Math.round(r.width) && s.height === Math.round(r.height) ? s : { width: Math.round(r.width), height: Math.round(r.height) }));
+    const ro = new ResizeObserver((entries) => entries[0] && read(entries[0].contentRect));
+    ro.observe(el);
+    observer.current = ro;
+    read(el.getBoundingClientRect());
+  }, []);
+  useEffect(() => () => observer.current?.disconnect(), []);
+  return [setRef, size];
+}
+
+/** 当前时间，每 ms 毫秒更新一次（时钟、「几分钟前」） */
+export function useNow(ms: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(t);
+  }, [ms]);
+  return now;
+}
+
+export function useMediaQuery(query: string): boolean {
+  const [match, setMatch] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const on = () => setMatch(mq.matches);
+    on();
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, [query]);
+  return match;
+}
+
 export function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value);
   useEffect(() => {

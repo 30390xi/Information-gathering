@@ -1,10 +1,11 @@
 /**
- * 内容区顶部的导航条：收起 / 展开菜单、面包屑、主题切换、退出登录。
+ * 内容区顶部的导航条：收起 / 展开菜单、面包屑、展示模式、主题切换、退出登录。
  */
 import { useState } from "react";
-import { ChevronRight, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Sun } from "lucide-react";
+import { ChevronRight, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Presentation, Sun } from "lucide-react";
 import { api } from "../lib/api.ts";
 import { cx } from "../ui.tsx";
+import { enterDisplayMode } from "../pages/Display.tsx";
 
 export type Crumb = { title: string; href?: string };
 
@@ -55,6 +56,15 @@ export function Navbar({
           })}
         </ol>
       </nav>
+      <button
+        type="button"
+        className="mr-1 hidden h-9 items-center gap-1.5 rounded-md px-2.5 text-[13px] text-ink-2 transition-colors hover:bg-sunken hover:text-ink md:inline-flex"
+        title="隐藏菜单、定时自动刷新，适合会议投屏或副屏常驻"
+        onClick={enterDisplayMode}
+      >
+        <Presentation className="size-4" aria-hidden />
+        展示模式
+      </button>
       <ThemeToggle />
       {authRequired && (
         <button type="button" aria-label="退出登录" title="退出登录" className={iconBtn} onClick={() => void api.post("/api/auth/logout").finally(() => window.location.reload())}>

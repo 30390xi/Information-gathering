@@ -2,7 +2,8 @@
  * 管理后台接口（/api/*）。除登录相关接口外都要求已登录（设置了 ADMIN_PASSWORD 时）。
  */
 import type { Context, Hono } from "hono";
-import { authRequired, checkPassword, clientIp, createApiKey, deleteApiKey, endSession, isLoggedIn, listApiKeys, loginLimiter, revokeApiKey, startSession } from "../auth.ts";
+import { authRequired, checkPassword, clientIp, createApiKey, deleteApiKey, endSession, isLoggedIn, listApiKeys, loginLimiter, refreshSession, revokeApiKey, startSession } from "../auth.ts";
+import { displayBoard, parseProjectIds } from "../display.ts";
 import { aiBlockReason, pendingAiCount, requeueMentions } from "../ai/sentiment.ts";
 import { testAi } from "../ai/client.ts";
 import { aiUsageStats } from "../ai/usage.ts";
@@ -171,11 +172,15 @@ export function registerAdminRoutes(app: Hono): void {
   app.use("/api/*", async (c, next) => {
     if (c.req.path.startsWith("/api/auth/")) return next();
     if (!isLoggedIn(c)) return c.json({ error: "请先登录", needLogin: true }, 401);
+    refreshSession(c);
     return next();
   });
 
   /* ---------- 总览与系统状态 ---------- */
   app.get("/api/overview", (c) => c.json(overview()));
+
+  /** 展示模式（会议投屏、办公室副屏）：?days=7|14|30&projects=1,3,5 */
+  app.get("/api/display", (c) => c.json(displayBoard({ days: Number(c.req.query("days")), projectIds: parseProjectIds(c.req.query("projects")) })));
 
   app.get("/api/system", (c) =>
     c.json({

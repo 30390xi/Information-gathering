@@ -12,6 +12,7 @@
  *   #/sources  #/sources/new  #/sources/:id
  *   #/api                   开放接口
  *   #/settings/ai|collect|accounts|collector|brief
+ *   #/display               展示模式（会议投屏、办公室副屏；不显示菜单）。?refresh=2&days=14&projects=1,3&theme=dark&title=…
  */
 import { useEffect, useRef, useState } from "react";
 
@@ -33,7 +34,8 @@ export type Route =
   | { name: "sourceNew" }
   | { name: "sourceEdit"; id: string }
   | { name: "api" }
-  | { name: "settings"; section: SettingsSection };
+  | { name: "settings"; section: SettingsSection }
+  | { name: "display" };
 
 const SECTIONS: SettingsSection[] = ["ai", "collect", "accounts", "collector", "brief"];
 
@@ -64,6 +66,7 @@ export function parseHash(hash: string): { route: Route; query: URLSearchParams 
     }
     if (a === "api") return { name: "api" };
     if (a === "settings") return { name: "settings", section: SECTIONS.includes(b as SettingsSection) ? (b as SettingsSection) : "ai" };
+    if (a === "display") return { name: "display" };
     return { name: "overview" };
   })();
   return { route, query };

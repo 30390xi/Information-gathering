@@ -366,7 +366,7 @@ export function ToneSwatch({ tone }: { tone: Tone }) {
   return <span aria-hidden className={cx("inline-block size-2.5 shrink-0 rounded-[3px]", tone === "irrelevant" ? "border border-line-strong" : TONE_FILL[tone].split(" ")[0])} />;
 }
 
-const RISK_META: Record<Exclude<Risk, "none">, { text: string; icon: typeof TriangleAlert; color: string }> = {
+export const RISK_META: Record<Exclude<Risk, "none">, { text: string; icon: typeof TriangleAlert; color: string }> = {
   high: { text: "高风险", icon: TriangleAlert, color: "text-high" },
   medium: { text: "中风险", icon: CircleAlert, color: "text-mid" },
   low: { text: "低风险", icon: Info, color: "text-low" },
@@ -387,9 +387,14 @@ export function RiskTag({ risk }: { risk: Risk | null }) {
 export type ProjectStatus = "alert" | "watch" | "calm" | "off";
 
 export function projectStatus(p: ProjectView): ProjectStatus {
-  if (!p.enabled) return "off";
-  if (p.stats.week.highRisk > 0) return "alert";
-  if (p.stats.week.negative > 0) return "watch";
+  return statusFromWeek(p.enabled, p.stats.week);
+}
+
+/** 项目状态只看近 7 天：有高风险 = 预警，有差评 = 关注，否则平稳 */
+export function statusFromWeek(enabled: boolean, week: { negative: number; highRisk: number }): ProjectStatus {
+  if (!enabled) return "off";
+  if (week.highRisk > 0) return "alert";
+  if (week.negative > 0) return "watch";
   return "calm";
 }
 

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CircleAlert, ExternalLink, FileText, Plus, TriangleAlert } from "lucide-react";
+import { CircleAlert, ExternalLink, FileText, Plus, Presentation, TriangleAlert } from "lucide-react";
 import type { OverviewResponse, ProjectView } from "../../../shared/types.ts";
 import { useApi } from "../lib/hooks.ts";
 import { daysUntil, fmtAgo, fmtNum, fmtTime, todayLabel } from "../lib/format.ts";
@@ -7,6 +7,7 @@ import { navigate } from "../lib/router.ts";
 import { Waveform } from "../charts.tsx";
 import { Button, ErrorNote, Panel, RiskTag, Spinner, StatusMark, STATUS_META, ToneSwatch, cx, projectStatus, toneOf, ScoreTile, type ProjectStatus } from "../ui.tsx";
 import { GenerateBriefDialog, LatestBriefPanel } from "./Briefs.tsx";
+import { enterDisplayMode } from "./Display.tsx";
 
 export function Overview() {
   const { data, error, reload } = useApi<OverviewResponse>("/api/overview", { refreshMs: 30_000 });
@@ -30,9 +31,14 @@ export function Overview() {
             <p className="text-[13px] text-ink-3">{todayLabel()}</p>
             <h1 className="mt-1 mb-2 text-[26px] leading-snug font-bold">总览</h1>
           </div>
-          <Button icon={<FileText className="size-4" aria-hidden />} onClick={() => setBriefOpen(true)}>
-            生成简报
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button icon={<Presentation className="size-4" aria-hidden />} onClick={enterDisplayMode} title="隐藏菜单、定时自动刷新，适合会议投屏或副屏常驻">
+              展示模式
+            </Button>
+            <Button icon={<FileText className="size-4" aria-hidden />} onClick={() => setBriefOpen(true)}>
+              生成简报
+            </Button>
+          </div>
         </div>
         <p className="max-w-[48em] text-[16px] leading-relaxed text-ink-2">
           过去 24 小时新增 <Strong>{fmtNum(t.last24h)}</Strong> 条舆情，其中差评 <Strong tone={t.negative24h ? "neg" : undefined}>{fmtNum(t.negative24h)}</Strong> 条。

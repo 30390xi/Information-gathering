@@ -59,7 +59,7 @@ function columnSegments(d: DailyBucket): { up: Seg[]; down: Seg[] } {
   };
 }
 
-const FILL: Record<Tone, string> = {
+export const FILL: Record<Tone, string> = {
   positive: "var(--c-pos)",
   neutral: "var(--c-neu)",
   negative: "var(--c-neg)",
@@ -69,7 +69,29 @@ const FILL: Record<Tone, string> = {
 
 const SERIES: Tone[] = ["positive", "neutral", "negative", "pending"];
 
-export function Waveform({ daily, height = 200, compact = false, label = "口碑波形" }: { daily: DailyBucket[]; height?: number; compact?: boolean; label?: string }) {
+/** 印在色块上的文字颜色：按色块亮度取白字或深字（styles.css 里 --c-on-*，浅色、深色主题各自取对比度高的） */
+export const ON_FILL: Record<Tone, string> = {
+  positive: "text-on-pos",
+  neutral: "text-on-neu",
+  negative: "text-on-neg",
+  pending: "text-on-pend",
+  irrelevant: "text-ink-3",
+};
+
+export function Waveform({
+  daily,
+  height = 200,
+  compact = false,
+  label = "口碑波形",
+  maxBar,
+}: {
+  daily: DailyBucket[];
+  height?: number;
+  compact?: boolean;
+  label?: string;
+  /** 柱子最宽多少像素（默认紧凑 8、完整 24；展示模式的大卡片用得宽一些） */
+  maxBar?: number;
+}) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const [active, setActive] = useState<number | null>(null);
   const [table, setTable] = useState(false);
@@ -88,7 +110,7 @@ export function Waveform({ daily, height = 200, compact = false, label = "口碑
   const plotH = Math.max(10, height - padT - padB);
   const n = daily.length || 1;
   const slot = plotW / n;
-  const barW = Math.max(2, Math.min(compact ? 8 : 24, slot * (compact ? 0.66 : 0.6)));
+  const barW = Math.max(2, Math.min(Math.min(24, maxBar ?? (compact ? 8 : 24)), slot * (compact ? 0.66 : 0.6)));
 
   const upMax = Math.max(1, ...daily.map((d) => d.positive + (d.neutral + d.pending) / 2));
   const downMax = Math.max(1, ...daily.map((d) => d.negative + (d.neutral + d.pending) / 2));
@@ -329,7 +351,7 @@ export function ShareBar({ counts, onPick, active }: { counts: Record<"positive"
                 disabled={!onPick}
                 onClick={() => onPick?.(p.tone)}
                 title={`${TONE_TEXT[p.tone]} ${p.value} 条（${text}）`}
-                className={cx("num flex h-full items-center rounded px-1.5 text-[12px] font-semibold transition-opacity", p.tone === "positive" || p.tone === "negative" ? "text-white" : p.tone === "neutral" ? "text-ink" : "text-ink-2", dim && "opacity-40")}
+                className={cx("num flex h-full items-center rounded px-1.5 text-[12px] font-semibold transition-opacity", ON_FILL[p.tone], dim && "opacity-40")}
                 style={{ width: Math.max(w, 2), marginLeft: i ? GAP : 0, background: FILL[p.tone] }}
               >
                 {fits ? text : ""}

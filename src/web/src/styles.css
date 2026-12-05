@@ -25,6 +25,11 @@
   --color-neu: var(--c-neu);
   --color-neg: var(--c-neg);
   --color-pend: var(--c-pend);
+  /* 印在情感色块上的文字：按色块亮度取白字或深字（对比度高的那个） */
+  --color-on-pos: var(--c-on-pos);
+  --color-on-neg: var(--c-on-neg);
+  --color-on-neu: var(--c-on-neu);
+  --color-on-pend: var(--c-on-pend);
   --color-bar: var(--c-bar);
   --color-grid: var(--c-grid);
   --color-axis: var(--c-axis);
@@ -63,6 +68,10 @@
   --c-neu: #94a3b8;
   --c-neg: #d9442f;
   --c-pend: #cbd5e1;
+  --c-on-pos: #ffffff;
+  --c-on-neg: #ffffff;
+  --c-on-neu: #0f172a;
+  --c-on-pend: #0f172a;
   --c-bar: #94a3b8;
   --c-grid: #e2e8f0;
   --c-axis: #cbd5e1;
@@ -100,9 +109,14 @@
     --c-btn-2: #7dd3fc;
     --c-btn-ink: #0f172a;
     --c-pos: #4ba3d4;
-    --c-neu: #64748b;
+    /* 中评灰 #5b6b80：和好评蓝、待研判灰的区分度都过了 dataviz 校验（原 #64748b 和好评蓝只有 ΔE 14.8） */
+    --c-neu: #5b6b80;
     --c-neg: #eb6263;
     --c-pend: #334155;
+    --c-on-pos: #0f172a;
+    --c-on-neg: #0f172a;
+    --c-on-neu: #ffffff;
+    --c-on-pend: #ffffff;
     --c-bar: #475569;
     --c-grid: #1e293b;
     --c-axis: #334155;
@@ -128,9 +142,13 @@
   --c-btn-2: #7dd3fc;
   --c-btn-ink: #0f172a;
   --c-pos: #4ba3d4;
-  --c-neu: #64748b;
+  --c-neu: #5b6b80;
   --c-neg: #eb6263;
   --c-pend: #334155;
+  --c-on-pos: #0f172a;
+  --c-on-neg: #0f172a;
+  --c-on-neu: #ffffff;
+  --c-on-pend: #ffffff;
   --c-bar: #475569;
   --c-grid: #1e293b;
   --c-axis: #334155;
@@ -180,10 +198,6 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .anim-drawer,
-    .anim-fade {
-      animation: none;
-    }
     * {
       transition: none !important;
     }
@@ -200,6 +214,26 @@
 @keyframes fade-in {
   from {
     opacity: 0;
+  }
+}
+
+/* 展示模式：负面动态向上循环滚动（列表渲染两遍，滚过一遍的高度正好接上）、刷新倒计时进度线、实时状态点 */
+@keyframes feed-scroll {
+  to {
+    transform: translateY(var(--feed-shift));
+  }
+}
+@keyframes refresh-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+@keyframes live-pulse {
+  50% {
+    opacity: 0.35;
   }
 }
 
@@ -254,6 +288,30 @@
   .anim-fade {
     animation: fade-in 120ms ease-out;
   }
+  .anim-pulse {
+    animation: live-pulse 2s ease-in-out infinite;
+  }
+  .anim-feed {
+    animation: feed-scroll var(--feed-duration, 60s) linear infinite;
+  }
+  .anim-progress {
+    animation: refresh-progress linear forwards;
+  }
+  /* 减少动态效果：动画在这一层定义，关掉它们的规则也要放在这一层（放在 base 层会被覆盖） */
+  @media (prefers-reduced-motion: reduce) {
+    .anim-drawer,
+    .anim-fade,
+    .anim-pulse,
+    .anim-feed,
+    .anim-progress {
+      animation: none;
+    }
+  }
+
+  /* 展示模式按屏幕大小缩放：1920×1080 时 16px，投影仪（1366×768）不小于 13px，4K 电视最大 32px；里面的尺寸都用 em */
+  .display-root {
+    font-size: clamp(13px, min(0.833vw, 1.481vh), 32px);
+  }
 
   /* 正文阅读区：中文正文稍大的行距，限制行长 */
   .prose-zh {
@@ -291,6 +349,10 @@
     --c-neu: #94a3b8;
     --c-neg: #d9442f;
     --c-pend: #cbd5e1;
+    --c-on-pos: #ffffff;
+    --c-on-neg: #ffffff;
+    --c-on-neu: #0f172a;
+    --c-on-pend: #0f172a;
     --c-bar: #94a3b8;
     --c-grid: #e2e8f0;
     --c-axis: #cbd5e1;
