@@ -1,9 +1,9 @@
 @import "tailwindcss";
 
 /*
- * 设计口径：景区导视牌。
- * 棕底白字是唯一的品牌色（顶栏、主按钮）；情感用发散配色（好评青蓝 / 差评朱红 / 中评灰），
- * 风险用固定的状态色并始终配图标和文字。颜色都经 dataviz 校验脚本验证过（色盲区分度、对比度）。
+ * 设计口径：现代深邃石板蓝（Slate Navy）数据监测后台。
+ * 深石板蓝侧栏与天蓝主色贯穿全局；情感用发散配色（好评青蓝 / 差评朱红 / 中评冷灰），
+ * 风险用固定的状态色并始终配图标和文字。颜色经对比度（WCAG AA+）与色盲区分度校验。
  */
 
 @theme inline {
@@ -44,92 +44,92 @@
 
 :root {
   color-scheme: light;
-  --c-page: #f3f2ef;
+  --c-page: #f1f5f9;
   --c-panel: #ffffff;
-  --c-sunken: #f8f7f5;
-  --c-line: #e3e1dc;
-  --c-line-strong: #cfccc5;
-  --c-ink: #1e1c19;
-  --c-ink-2: #5d5952;
-  --c-ink-3: #726d64;
-  --c-sign: #563720;
-  --c-sign-2: #6b4a30;
-  --c-sign-wash: #f2ebe4;
-  --c-btn: #563720;
-  --c-btn-2: #6b4a30;
+  --c-sunken: #f8fafc;
+  --c-line: #e2e8f0;
+  --c-line-strong: #cbd5e1;
+  --c-ink: #0f172a;
+  --c-ink-2: #475569;
+  --c-ink-3: #64748b;
+  --c-sign: #0f172a;
+  --c-sign-2: #1e293b;
+  --c-sign-wash: #e0f2fe;
+  --c-btn: #0369a1;
+  --c-btn-2: #0284c7;
   --c-btn-ink: #ffffff;
   --c-pos: #1d7fb3;
-  --c-neu: #948f88;
+  --c-neu: #94a3b8;
   --c-neg: #d9442f;
-  --c-pend: #d6d3cd;
-  --c-bar: #b4aea5;
-  --c-grid: #ebe9e5;
-  --c-axis: #c2bfb8;
+  --c-pend: #cbd5e1;
+  --c-bar: #94a3b8;
+  --c-grid: #e2e8f0;
+  --c-axis: #cbd5e1;
   --c-high: #dc3c3d;
   --c-mid: #f18a59;
   --c-low: #fbb315;
   --c-ok: #0a8a1f;
-  /* 左侧菜单（RuoYi 式深色侧栏，取导视牌的深棕；浅色、深色主题都用这一套） */
-  --c-sb-bg: #2b211a;
-  --c-sb-sub: #221a14;
-  --c-sb-hover: #3a2d23;
-  --c-sb-line: #3d3027;
-  --c-sb-text: #d8cdc3;
-  --c-sb-muted: #a59587;
-  --c-sb-active: #f0c18f;
+  /* 左侧菜单（现代深邃石板蓝 Slate Navy；浅色、深色主题均适用，WCAG AA+ 对比度） */
+  --c-sb-bg: #0f172a;
+  --c-sb-sub: #0b1120;
+  --c-sb-hover: #1e293b;
+  --c-sb-line: #1e293b;
+  --c-sb-text: #cbd5e1;
+  --c-sb-muted: #94a3b8;
+  --c-sb-active: #38bdf8;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) {
     color-scheme: dark;
-    --c-page: #121110;
-    --c-panel: #1c1b19;
-    --c-sunken: #22211e;
-    --c-line: #2f2d2a;
-    --c-line-strong: #46433e;
-    --c-ink: #edeae4;
-    --c-ink-2: #aaa59c;
-    --c-ink-3: #878177;
-    --c-sign: #3d2716;
-    --c-sign-2: #523621;
-    --c-sign-wash: #2c241d;
-    --c-btn: #d2a072;
-    --c-btn-2: #e0b388;
-    --c-btn-ink: #1c1b19;
+    --c-page: #020617;
+    --c-panel: #0f172a;
+    --c-sunken: #1e293b;
+    --c-line: #1e293b;
+    --c-line-strong: #334155;
+    --c-ink: #f1f5f9;
+    --c-ink-2: #94a3b8;
+    --c-ink-3: #7c8ea6;
+    --c-sign: #0369a1;
+    --c-sign-2: #0284c7;
+    --c-sign-wash: #0c2d48;
+    --c-btn: #38bdf8;
+    --c-btn-2: #7dd3fc;
+    --c-btn-ink: #0f172a;
     --c-pos: #4ba3d4;
-    --c-neu: #77736d;
+    --c-neu: #64748b;
     --c-neg: #eb6263;
-    --c-pend: #3f3c38;
-    --c-bar: #5c5852;
-    --c-grid: #2a2926;
-    --c-axis: #474440;
+    --c-pend: #334155;
+    --c-bar: #475569;
+    --c-grid: #1e293b;
+    --c-axis: #334155;
     --c-ok: #53c556;
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --c-page: #121110;
-  --c-panel: #1c1b19;
-  --c-sunken: #22211e;
-  --c-line: #2f2d2a;
-  --c-line-strong: #46433e;
-  --c-ink: #edeae4;
-  --c-ink-2: #aaa59c;
-  --c-ink-3: #878177;
-  --c-sign: #3d2716;
-  --c-sign-2: #523621;
-  --c-sign-wash: #2c241d;
-  --c-btn: #d2a072;
-  --c-btn-2: #e0b388;
-  --c-btn-ink: #1c1b19;
+  --c-page: #020617;
+  --c-panel: #0f172a;
+  --c-sunken: #1e293b;
+  --c-line: #1e293b;
+  --c-line-strong: #334155;
+  --c-ink: #f1f5f9;
+  --c-ink-2: #94a3b8;
+  --c-ink-3: #7c8ea6;
+  --c-sign: #0369a1;
+  --c-sign-2: #0284c7;
+  --c-sign-wash: #0c2d48;
+  --c-btn: #38bdf8;
+  --c-btn-2: #7dd3fc;
+  --c-btn-ink: #0f172a;
   --c-pos: #4ba3d4;
-  --c-neu: #77736d;
+  --c-neu: #64748b;
   --c-neg: #eb6263;
-  --c-pend: #3f3c38;
-  --c-bar: #5c5852;
-  --c-grid: #2a2926;
-  --c-axis: #474440;
+  --c-pend: #334155;
+  --c-bar: #475569;
+  --c-grid: #1e293b;
+  --c-axis: #334155;
   --c-ok: #53c556;
 }
 
@@ -160,6 +160,10 @@
 
   .on-sign :focus-visible {
     outline-color: #ffffff;
+  }
+
+  .bg-sb :focus-visible {
+    outline-color: var(--c-sb-active);
   }
 
   ::selection {

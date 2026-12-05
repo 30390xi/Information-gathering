@@ -19,7 +19,7 @@ const STATUS_DOT: Record<string, { color: string; text: string }> = {
   alert: { color: "#eb6263", text: "预警" },
   watch: { color: "#f18a59", text: "关注" },
   calm: { color: "#53c556", text: "平稳" },
-  off: { color: "#8a7d72", text: "已停用" },
+  off: { color: "#64748b", text: "已停用" },
 };
 
 function loadOpen(): Set<string> {
@@ -85,7 +85,7 @@ export function Sidebar({
     <>
       <aside
         aria-label="主菜单"
-        className={cx("sticky top-0 hidden h-dvh shrink-0 flex-col bg-sb text-sb-text transition-[width] duration-200 lg:flex", collapsed ? "w-14" : "w-56")}
+        className={cx("sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-sb-line bg-sb text-sb-text transition-[width] duration-200 lg:flex", collapsed ? "w-14" : "w-56")}
       >
         <Brand collapsed={collapsed} />
         <nav className="flex-1 overflow-x-hidden overflow-y-auto py-1">{collapsed ? <Rail nodes={menu} {...tree} /> : <Tree nodes={menu} depth={0} {...tree} />}</nav>
@@ -115,7 +115,7 @@ export function SignMark({ className = "size-7" }: { className?: string }) {
   return (
     <svg viewBox="0 0 28 28" className={cx("shrink-0", className)} aria-hidden>
       <rect width="28" height="28" rx="6" fill="#ffffff" />
-      <g fill="#563720">
+      <g fill="#1d7fb3">
         <rect x="5" y="8" width="3" height="5.5" rx="1" />
         <rect x="10" y="5" width="3" height="8.5" rx="1" />
         <rect x="15" y="9.5" width="3" height="4" rx="1" />
