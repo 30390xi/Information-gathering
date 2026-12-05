@@ -186,13 +186,11 @@ export function rulesChanged(a: ProjectInput, b: ProjectInput): boolean {
  * 统计
  * ------------------------------------------------------------------ */
 
-/** 有效情感标签：人工校正优先；判为不相关的单独计；还没分析的算 pending。 */
-export const LABEL_SQL = `CASE
-  WHEN COALESCE(m.manual_relevant, m.relevant, 1) = 0 THEN 'irrelevant'
-  WHEN COALESCE(m.manual_sentiment, m.sentiment) IS NULL THEN 'pending'
-  WHEN COALESCE(m.manual_sentiment, m.sentiment) >= 4 THEN 'positive'
-  WHEN COALESCE(m.manual_sentiment, m.sentiment) <= 2 THEN 'negative'
-  ELSE 'neutral' END`;
+/**
+ * 有效情感标签：人工校正优先；判为不相关的单独计；还没分析的算 pending。
+ * 存在 mentions.label 列里，由触发器随研判结果、人工校正自动更新（见数据库迁移 v6），有索引。查询里舆情表的别名一律是 m。
+ */
+export const LABEL_SQL = "m.label";
 
 /** 北京时间的日期（YYYY-MM-DD） */
 export const DAY_SQL = (col: string) => `date(${col}, '+8 hours')`;
@@ -205,6 +203,23 @@ export function lastDays(n: number, now = new Date()): string[] {
   const out: string[] = [];
   for (let i = n - 1; i >= 0; i -= 1) out.push(beijingDay(new Date(now.getTime() - i * 86_400_000)));
   return out;
+}
+
+/** 所有项目的近 N 天按天统计，一次查完（项目列表每 30 秒轮询，不再每个项目各查一次） */
+export function dailyBucketsByProject(projectIds: number[], days: number, now = new Date()): Map<number, DailyBucket[]> {
+  const keys = lastDays(days, now);
+  const since = new Date(Date.parse(keys[0]! + "T00:00:00+08:00")).toISOString();
+  const out = new Map<number, Map<string, DailyBucket>>(projectIds.map((id) => [id, new Map(keys.map((k) => [k, { day: k, positive: 0, neutral: 0, negative: 0, pending: 0 }]))]));
+  for (const r of all<{ project_id: number; day: string; label: string; n: number }>(
+    `SELECT m.project_id, ${DAY_SQL("m.published_at")} AS day, ${LABEL_SQL} AS label, COUNT(*) AS n
+       FROM mentions m WHERE m.published_at >= ? AND m.deleted_at IS NULL
+      GROUP BY m.project_id, day, label`,
+    since,
+  )) {
+    const b = out.get(r.project_id)?.get(r.day);
+    if (b && (r.label === "positive" || r.label === "neutral" || r.label === "negative" || r.label === "pending")) b[r.label] += r.n;
+  }
+  return new Map([...out].map(([id, m]) => [id, [...m.values()]]));
 }
 
 export function dailyBuckets(projectId: number | null, days: number, now = new Date()): DailyBucket[] {
@@ -242,9 +257,10 @@ export function toProjectViews(rows: ProjectRow[], now = new Date()): ProjectVie
   );
   const emptyWeek = () => ({ positive: 0, neutral: 0, negative: 0, pending: 0, highRisk: 0 });
   const week = new Map<number, ProjectView["stats"]["week"]>();
+  // 分组字段前的 + 号：让 SQLite 按时间范围走索引；不加的话它为了省掉分组排序会去扫全表（30 万条时 600ms 对 7ms）
   for (const r of all<{ project_id: number; label: string; n: number; high: number }>(
     `SELECT m.project_id, ${LABEL_SQL} AS label, COUNT(*) AS n, SUM(CASE WHEN m.risk = 'high' THEN 1 ELSE 0 END) AS high
-       FROM mentions m WHERE m.published_at >= ? AND m.deleted_at IS NULL GROUP BY m.project_id, label`,
+       FROM mentions m WHERE m.published_at >= ? AND m.deleted_at IS NULL GROUP BY +m.project_id, +${LABEL_SQL}`,
     weekAgo,
   )) {
     const w = week.get(r.project_id) ?? emptyWeek();
@@ -252,6 +268,7 @@ export function toProjectViews(rows: ProjectRow[], now = new Date()): ProjectVie
     if (r.label !== "irrelevant") w.highRisk += r.high;
     week.set(r.project_id, w);
   }
+  const daily = dailyBucketsByProject(rows.map((p) => p.id), 14, now);
   const lastNegative = new Map<number, { id: number; title: string; publishedAt: string }>();
   for (const r of all<{ project_id: number; id: number; title: string; published_at: string }>(
     `SELECT m.project_id, m.id, i.title, m.published_at FROM mentions m JOIN items i ON i.id = m.item_id
@@ -273,7 +290,7 @@ export function toProjectViews(rows: ProjectRow[], now = new Date()): ProjectVie
         pendingAi: a?.pending_ai ?? 0,
         week: week.get(p.id) ?? emptyWeek(),
         lastNegative: lastNegative.get(p.id) ?? null,
-        daily: dailyBuckets(p.id, 14, now),
+        daily: daily.get(p.id) ?? [],
       },
     };
   });

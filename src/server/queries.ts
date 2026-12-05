@@ -76,8 +76,8 @@ type MentionRow = {
 };
 
 const SELECT_MENTION = `
-  SELECT m.*, i.title, i.url, i.summary AS item_summary, i.author, i.site_name, i.platform AS item_platform, i.source_id,
-         i.published_at AS item_published_at, i.first_seen_at, i.image_url, i.metrics, i.content_status, i.title_fp,
+  SELECT m.*, i.title, i.url, i.summary AS item_summary, i.author, i.site_name, i.platform AS item_platform,
+         i.published_at AS item_published_at, i.first_seen_at, i.image_url, i.metrics, i.content_status,
          s.name AS source_name, p.name AS project_name
     FROM mentions m
     JOIN items i ON i.id = m.item_id
@@ -188,7 +188,7 @@ function buildWhere(filter: MentionFilter, scope: ListScope): { where: string; p
     params.push(filter.platform);
   }
   if (filter.sourceId) {
-    clauses.push("i.source_id = ?");
+    clauses.push("m.source_id = ?");
     params.push(filter.sourceId);
   }
   if (filter.risk) {
@@ -220,10 +220,21 @@ function buildWhere(filter: MentionFilter, scope: ListScope): { where: string; p
   }
   if (scope.fold) {
     // 转载折叠：同一项目里标题指纹相同的，只保留最早入库的一条
-    clauses.push(`(i.title_fp = '' OR m.id = (SELECT MIN(m2.id) FROM mentions m2 JOIN items i2 ON i2.id = m2.item_id
-                   WHERE m2.project_id = m.project_id AND i2.title_fp = i.title_fp AND (m2.deleted_at IS NULL) = (m.deleted_at IS NULL)))`);
+    // 写成「不存在更早的同组条目」，走 (project_id, title_fp, deleted_at, id) 索引，每行一次索引查找；
+    // 只看未删除的条目时用更简单的条件（索引里直接定位 deleted_at IS NULL）
+    const liveOnly = filter.state !== "deleted" && !scope.updatedSince;
+    clauses.push(
+      liveOnly
+        ? `(m.title_fp = '' OR NOT EXISTS (SELECT 1 FROM mentions m2 WHERE m2.project_id = m.project_id AND m2.title_fp = m.title_fp AND m2.deleted_at IS NULL AND m2.id < m.id))`
+        : `(m.title_fp = '' OR NOT EXISTS (SELECT 1 FROM mentions m2 WHERE m2.project_id = m.project_id AND m2.title_fp = m.title_fp AND (m2.deleted_at IS NULL) = (m.deleted_at IS NULL) AND m2.id < m.id))`,
+    );
   }
   return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", params };
+}
+
+/** 查询条件里有没有用到内容表（别名 i）的字段 */
+function usesItems(where: string): boolean {
+  return /\bi\./.test(where);
 }
 
 function orderBy(filter: MentionFilter, scope: ListScope): string {
@@ -239,9 +250,9 @@ function dupCounts(rows: MentionRow[]): Map<string, number> {
   const out = new Map<string, number>();
   if (!fps.length) return out;
   for (const r of all<{ project_id: number; title_fp: string; n: number }>(
-    `SELECT m.project_id, i.title_fp, COUNT(*) AS n FROM mentions m JOIN items i ON i.id = m.item_id
-      WHERE m.project_id IN (${projects.map(() => "?").join(",")}) AND i.title_fp IN (${fps.map(() => "?").join(",")}) AND m.deleted_at IS NULL
-      GROUP BY m.project_id, i.title_fp`,
+    `SELECT m.project_id, m.title_fp, COUNT(*) AS n FROM mentions m
+      WHERE m.project_id IN (${projects.map(() => "?").join(",")}) AND m.title_fp IN (${fps.map(() => "?").join(",")}) AND m.deleted_at IS NULL
+      GROUP BY m.project_id, m.title_fp`,
     ...projects,
     ...fps,
   )) {
@@ -254,7 +265,8 @@ export function listMentions(filter: MentionFilter, scope: ListScope, page = 1, 
   const size = Math.min(Math.max(Math.round(pageSize) || 30, 1), 200);
   const p = Math.max(Math.round(page) || 1, 1);
   const { where, params } = buildWhere(filter, scope);
-  const total = get<{ n: number }>(`SELECT COUNT(*) AS n FROM mentions m JOIN items i ON i.id = m.item_id ${where}`, ...params)?.n ?? 0;
+  // 计数只在条件用到内容表的字段（搜索）时才关联内容表
+  const total = get<{ n: number }>(`SELECT COUNT(*) AS n FROM mentions m ${usesItems(where) ? "JOIN items i ON i.id = m.item_id" : ""} ${where}`, ...params)?.n ?? 0;
   const rows = all<MentionRow>(`${SELECT_MENTION} ${where} ${orderBy(filter, scope)} LIMIT ? OFFSET ?`, ...params, size, (p - 1) * size);
   const dups = dupCounts(rows);
   return { items: rows.map((r) => toMentionView(r, r.title_fp ? dups.get(`${r.project_id}|${r.title_fp}`) ?? 0 : 0)), total, page: p, pageSize: size };
@@ -269,15 +281,15 @@ export function getMention(id: number): MentionView | null {
 export function getMentionDetail(id: number): MentionDetail | null {
   const view = getMention(id);
   if (!view) return null;
-  const content = get<{ content: string }>("SELECT content FROM items WHERE id = ?", view.item.id)?.content ?? "";
+  const content = get<{ content: string }>("SELECT content FROM item_bodies WHERE item_id = ?", view.item.id)?.content ?? "";
   return { ...view, content };
 }
 
 /** 同一篇报道的其它转载（同项目、同标题指纹） */
 export function relatedMentions(id: number): MentionView[] {
-  const r = get<{ project_id: number; title_fp: string }>("SELECT m.project_id, i.title_fp FROM mentions m JOIN items i ON i.id = m.item_id WHERE m.id = ?", id);
+  const r = get<{ project_id: number; title_fp: string }>("SELECT m.project_id, m.title_fp FROM mentions m WHERE m.id = ?", id);
   if (!r || !r.title_fp) return [];
-  return all<MentionRow>(`${SELECT_MENTION} WHERE m.project_id = ? AND i.title_fp = ? AND m.id != ? AND m.deleted_at IS NULL ORDER BY m.published_at LIMIT 50`, r.project_id, r.title_fp, id).map((row) =>
+  return all<MentionRow>(`${SELECT_MENTION} WHERE m.project_id = ? AND m.title_fp = ? AND m.id != ? AND m.deleted_at IS NULL ORDER BY m.published_at LIMIT 50`, r.project_id, r.title_fp, id).map((row) =>
     toMentionView(row),
   );
 }
@@ -332,7 +344,7 @@ export function projectStats(projectId: number | null, days: number, scope: { pr
   const d = Math.min(Math.max(Math.round(days) || 30, 1), 365);
   const since = new Date(Date.now() - d * 86_400_000).toISOString();
   const { where, params } = buildWhere({ since, relevance: "all" }, { projectId, projectIds: scope.projectIds ?? null });
-  const from = `FROM mentions m JOIN items i ON i.id = m.item_id ${where}`;
+  const from = `FROM mentions m ${usesItems(where) ? "JOIN items i ON i.id = m.item_id" : ""} ${where}`;
   const labels = { positive: 0, neutral: 0, negative: 0, pending: 0 };
   let irrelevant = 0;
   for (const r of all<{ label: string; n: number }>(`SELECT ${LABEL_SQL} AS label, COUNT(*) AS n ${from} GROUP BY label`, ...params)) {
@@ -348,9 +360,9 @@ export function projectStats(projectId: number | null, days: number, scope: { pr
     ...params,
   ).map((r) => ({ platform: (isPlatform(r.platform) ? r.platform : "other") as Platform, count: r.count, negative: r.negative }));
   const sources = all<{ source_id: string; name: string | null; count: number; negative: number }>(
-    `SELECT i.source_id, (SELECT name FROM sources WHERE id = i.source_id) AS name, COUNT(*) AS count,
+    `SELECT m.source_id, (SELECT name FROM sources WHERE id = m.source_id) AS name, COUNT(*) AS count,
             SUM(CASE WHEN (${LABEL_SQL}) = 'negative' THEN 1 ELSE 0 END) AS negative
-       ${relevantWhere} GROUP BY i.source_id ORDER BY count DESC LIMIT 12`,
+       ${relevantWhere} GROUP BY m.source_id ORDER BY count DESC LIMIT 12`,
     ...params,
   ).map((r) => ({ sourceId: r.source_id, sourceName: r.name ?? r.source_id, count: r.count, negative: r.negative }));
   const categories = all<{ category: string; count: number; negative: number }>(
@@ -512,7 +524,8 @@ export function sourceUsage(): Map<string, { projectCount: number; mentions7d: n
   }
   const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
   for (const r of all<{ source_id: string; n: number }>(
-    "SELECT i.source_id, COUNT(*) AS n FROM mentions m JOIN items i ON i.id = m.item_id WHERE m.matched_at >= ? AND m.deleted_at IS NULL GROUP BY i.source_id",
+    // + 号让 SQLite 按时间范围走索引，而不是为了省掉分组排序去扫全表
+    "SELECT m.source_id, COUNT(*) AS n FROM mentions m WHERE m.matched_at >= ? AND m.deleted_at IS NULL GROUP BY +m.source_id",
     weekAgo,
   )) {
     const e = out.get(r.source_id);
@@ -661,7 +674,7 @@ export function listItems(filter: ItemFilter, page = 1, pageSize = 30): Paged<It
 export function getItemDetail(id: number): (ItemView & { content: string; mentions: MentionView[] }) | null {
   const r = get<ItemListRow>(`${SELECT_ITEM} WHERE i.id = ?`, id);
   if (!r) return null;
-  const content = get<{ content: string }>("SELECT content FROM items WHERE id = ?", id)?.content ?? "";
+  const content = get<{ content: string }>("SELECT content FROM item_bodies WHERE item_id = ?", id)?.content ?? "";
   const mentions = all<MentionRow>(`${SELECT_MENTION} WHERE m.item_id = ? AND m.deleted_at IS NULL ORDER BY m.id`, id).map((row) => toMentionView(row));
   return { ...toItemView(r), content, mentions };
 }

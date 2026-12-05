@@ -2,7 +2,7 @@
  * 定时任务：每 30 秒看一次哪些项目、订阅源到期了，到点的舆情简报（日报 / 周报）和实时预警也在这里触发；
  * 顺带推进正文抓取与 AI 研判队列；每天清理一次过期数据。
  */
-import { all, nowIso, run } from "../db.ts";
+import { all, getDb, nowIso, run } from "../db.ts";
 import { getCollectSettings } from "../settings.ts";
 import { kickAi, startAiWorker, stopAiWorker } from "../ai/sentiment.ts";
 import { briefTick, recoverBriefs } from "../brief/service.ts";
@@ -73,6 +73,8 @@ export function cleanup(now = new Date()): { mentions: number; items: number; ru
   const runCut = new Date(now.getTime() - 90 * 86_400_000).toISOString();
   const runs = run("DELETE FROM runs WHERE started_at < ?", runCut).changes;
   if (mentions || items || runs) console.log(`[cleanup] 删除舆情 ${mentions} 条、无命中内容 ${items} 条、采集记录 ${runs} 条`);
+  // 让 SQLite 按需更新统计信息，数据量变化后查询规划器仍能选对索引
+  getDb().exec("PRAGMA optimize");
   return { mentions, items, runs };
 }
 

@@ -19,7 +19,7 @@ import { executeSearch, http as baseHttp, throttled } from "./search/index.ts";
 import { hostKeyOf } from "../lib/pool.ts";
 import { fetchFeed, type ListConfig } from "./fetchers.ts";
 import { fetchArticle } from "./content.ts";
-import { createMention, queueContentFetch, upsertItem, type ItemRow, type MentionInfo } from "./store.ts";
+import { createMention, getItemWithContent, queueContentFetch, SELECT_ITEM_WITH_BODY, upsertItem, type ItemWithContent, type MentionInfo } from "./store.ts";
 import { runningFeeds, runningProjects } from "./state.ts";
 import type { RawItem } from "./types.ts";
 import type { ProjectInput, RunTask } from "../../shared/types.ts";
@@ -96,7 +96,7 @@ export function processItems(items: RawItem[], source: SourceRow, ctx: ProcessCo
 
 /** 正文抓到后，用完整内容对其它项目再做一次严格匹配。 */
 export function rematchItem(itemId: number): number {
-  const item = get<ItemRow>("SELECT * FROM items WHERE id = ?", itemId);
+  const item = getItemWithContent(itemId);
   if (!item) return 0;
   const source = getSource(item.source_id);
   if (!source) return 0;
@@ -120,7 +120,7 @@ export function rematchProject(projectId: number, days = 30): number {
   const rule = ruleFor(p);
   let n = 0;
   tx(() => {
-    for (const item of all<ItemRow>("SELECT * FROM items WHERE first_seen_at >= ? ORDER BY id DESC LIMIT ?", since, SCAN_LIMIT)) {
+    for (const item of all<ItemWithContent>(`${SELECT_ITEM_WITH_BODY} WHERE i.first_seen_at >= ? ORDER BY i.id DESC LIMIT ?`, since, SCAN_LIMIT)) {
       const s = sources.get(item.source_id);
       if (!s || !sourceApplies(s, p)) continue;
       const res = matchRule(rule, { title: item.title, summary: item.summary, content: item.content });
@@ -137,7 +137,8 @@ export type PreviewSample = { title: string; url: string; siteName: string | nul
 export function previewRule(input: Pick<ProjectInput, "keywords" | "mustWords" | "excludeWords">, days = 30): { scanned: number; matched: number; samples: PreviewSample[] } {
   const rule = compileRule(input);
   const since = new Date(Date.now() - days * 86_400_000).toISOString();
-  const rows = all<ItemRow>("SELECT * FROM items WHERE first_seen_at >= ? ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT ?", since, SCAN_LIMIT);
+  // 按入库时间（有索引）取最近的；按发布时间排序要先把整个时间段读出来排序，数据多时慢几倍
+  const rows = all<ItemWithContent>(`${SELECT_ITEM_WITH_BODY} WHERE i.first_seen_at >= ? ORDER BY i.first_seen_at DESC LIMIT ?`, since, SCAN_LIMIT);
   const samples: PreviewSample[] = [];
   let matched = 0;
   for (const item of rows) {

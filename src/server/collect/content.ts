@@ -4,14 +4,14 @@
  * 先直连抓取（同一站点间隔 2.5 秒）；被拦截或抽不出正文时，若设置里开启了兜底且配置了
  * DeepSeek 密钥，改用 DeepSeek Fetch API（按次计费，每千次约 0.75 美元）。
  */
-import { all, get, run } from "../db.ts";
+import { all, get, run, tx } from "../db.ts";
 import { extractArticle } from "../lib/article.ts";
 import { hostKeyOf } from "../lib/pool.ts";
 import { assertFetchableUrl } from "../lib/urlguard.ts";
 import { deepseekKeyFromAi, getCollectSettings } from "../settings.ts";
 import { fetchDeepseek } from "./search/deepseek.ts";
 import { hostScheduler, throttled } from "./search/index.ts";
-import { syncMentionTimes, type ItemRow } from "./store.ts";
+import { saveItemContent, syncMentionTimes, type ItemRow } from "./store.ts";
 
 export type FetchedArticle = { content: string; publishedAt: string | null; siteName: string | null; via: "direct" | "deepseek" };
 
@@ -63,11 +63,14 @@ export async function fetchArticle(url: string, opts: { allowPrivate?: boolean }
 }
 
 export function saveArticle(itemId: number, a: FetchedArticle): void {
-  run(
-    `UPDATE items SET content = ?, content_status = 'ok', content_attempts = content_attempts + 1,
-       published_at = COALESCE(published_at, ?), site_name = COALESCE(site_name, ?) WHERE id = ?`,
-    a.content, a.publishedAt, a.siteName, itemId,
-  );
+  tx(() => {
+    run(
+      `UPDATE items SET content_status = 'ok', content_attempts = content_attempts + 1,
+         published_at = COALESCE(published_at, ?), site_name = COALESCE(site_name, ?) WHERE id = ?`,
+      a.publishedAt, a.siteName, itemId,
+    );
+    saveItemContent(itemId, a.content);
+  });
   syncMentionTimes(itemId);
 }
 

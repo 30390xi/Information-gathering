@@ -3,8 +3,9 @@
  *
  * 同一篇报道被多个搜索源搜到时只存一份，后来者只补全缺失字段（摘要、正文、发布时间、互动量）。
  * 转载（不同链接、相同标题）不合并，靠标题指纹在列表里折叠显示。
+ * 正文和原始数据存在 item_bodies 里（数据多时内容表的扫描快得多），用 getItemWithContent / SELECT_ITEM_WITH_BODY 一起读。
  */
-import { get, nowIso, parseJson, run } from "../db.ts";
+import { get, nowIso, parseJson, run, tx } from "../db.ts";
 import { cleanText, normalizeUrl, sanitizeImageUrl, urlKey } from "../lib/normalize.ts";
 import { normText } from "../lib/text.ts";
 import { CONTENT_MAX } from "../lib/article.ts";
@@ -16,7 +17,6 @@ export type ItemRow = {
   url: string;
   title: string;
   summary: string;
-  content: string;
   content_status: string;
   content_attempts: number;
   author: string | null;
@@ -30,6 +30,26 @@ export type ItemRow = {
   image_url: string | null;
   run_id: number | null;
 };
+
+/** 带正文的内容（正文存在 item_bodies 里） */
+export type ItemWithContent = ItemRow & { content: string };
+
+export const SELECT_ITEM_WITH_BODY = "SELECT i.*, COALESCE(b.content, '') AS content FROM items i LEFT JOIN item_bodies b ON b.item_id = i.id";
+
+export function getItemWithContent(id: number): ItemWithContent | undefined {
+  return get<ItemWithContent>(`${SELECT_ITEM_WITH_BODY} WHERE i.id = ?`, id);
+}
+
+/** 写正文（不传 raw 时保留原来的原始数据） */
+export function saveItemContent(itemId: number, content: string, raw?: string): void {
+  run(
+    `INSERT INTO item_bodies (item_id, content, raw) VALUES (?, ?, ?)
+     ON CONFLICT(item_id) DO UPDATE SET content = excluded.content${raw === undefined ? "" : ", raw = excluded.raw"}`,
+    itemId,
+    content,
+    raw ?? "{}",
+  );
+}
 
 /** 不需要再抓详情页的平台（内容就在搜索结果里） */
 const NO_FETCH_PLATFORMS = new Set<Platform>(["weibo", "douyin", "xhs", "video"]);
@@ -53,7 +73,7 @@ function cleanMetrics(m: Metrics | undefined): Metrics {
   return out;
 }
 
-export type UpsertResult = { id: number; isNew: boolean; item: ItemRow };
+export type UpsertResult = { id: number; isNew: boolean; item: ItemWithContent };
 
 /** runId：首次入库时记下是哪一轮采集带来的（「采集记录 → 查看结果」用）。 */
 export function upsertItem(raw: RawItem, source: { id: string; platform: Platform }, runId: number | null = null): UpsertResult | null {
@@ -71,36 +91,44 @@ export function upsertItem(raw: RawItem, source: { id: string; platform: Platfor
   const hasMetrics = Object.keys(metrics).length > 0;
   const publishedAt = raw.publishedAt && !Number.isNaN(Date.parse(raw.publishedAt)) ? new Date(raw.publishedAt).toISOString() : null;
 
-  const existing = get<ItemRow>("SELECT * FROM items WHERE url_key = ?", key);
+  const existing = get<ItemWithContent>(`${SELECT_ITEM_WITH_BODY} WHERE i.url_key = ?`, key);
   if (existing) {
     const fillContent = !existing.content && content.length >= MIN_CONTENT;
-    run(
-      `UPDATE items SET last_seen_at = ?,
-         summary = CASE WHEN summary = '' THEN ? ELSE summary END,
-         content = CASE WHEN ? THEN ? ELSE content END,
-         content_status = CASE WHEN ? THEN 'ok' ELSE content_status END,
-         published_at = COALESCE(published_at, ?),
-         site_name = COALESCE(site_name, ?),
-         author = COALESCE(author, ?),
-         image_url = COALESCE(image_url, ?),
-         metrics = CASE WHEN ? THEN ? ELSE metrics END
-       WHERE id = ?`,
-      now, summary, fillContent ? 1 : 0, content, fillContent ? 1 : 0, publishedAt, raw.siteName ?? null, raw.author ?? null,
-      sanitizeImageUrl(raw.imageUrl), hasMetrics ? 1 : 0, JSON.stringify(metrics), existing.id,
-    );
-    return { id: existing.id, isNew: false, item: get<ItemRow>("SELECT * FROM items WHERE id = ?", existing.id)! };
+    tx(() => {
+      run(
+        `UPDATE items SET last_seen_at = ?,
+           summary = CASE WHEN summary = '' THEN ? ELSE summary END,
+           content_status = CASE WHEN ? THEN 'ok' ELSE content_status END,
+           published_at = COALESCE(published_at, ?),
+           site_name = COALESCE(site_name, ?),
+           author = COALESCE(author, ?),
+           image_url = COALESCE(image_url, ?),
+           metrics = CASE WHEN ? THEN ? ELSE metrics END
+         WHERE id = ?`,
+        now, summary, fillContent ? 1 : 0, publishedAt, raw.siteName ?? null, raw.author ?? null,
+        sanitizeImageUrl(raw.imageUrl), hasMetrics ? 1 : 0, JSON.stringify(metrics), existing.id,
+      );
+      if (fillContent) saveItemContent(existing.id, content);
+    });
+    return { id: existing.id, isNew: false, item: getItemWithContent(existing.id)! };
   }
 
   const contentStatus = content.length >= MIN_CONTENT ? "ok" : NO_FETCH_PLATFORMS.has(platform) ? "skipped" : "none";
-  const r = run(
-    `INSERT INTO items (url, url_key, title, summary, content, content_status, author, site_name, platform, source_id, published_at,
-       first_seen_at, last_seen_at, title_fp, metrics, image_url, raw, run_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    url, key, title, summary, contentStatus === "ok" ? content : "", contentStatus, cleanText(raw.author ?? "", 80) || null,
-    cleanText(raw.siteName ?? "", 60) || null, platform, source.id, publishedAt, now, now, titleFingerprint(title),
-    JSON.stringify(metrics), sanitizeImageUrl(raw.imageUrl), JSON.stringify(raw.raw ?? {}).slice(0, 4000), runId,
-  );
-  return { id: r.lastInsertRowid, isNew: true, item: get<ItemRow>("SELECT * FROM items WHERE id = ?", r.lastInsertRowid)! };
+  const rawJson = JSON.stringify(raw.raw ?? {}).slice(0, 4000);
+  const id = tx(() => {
+    const r = run(
+      `INSERT INTO items (url, url_key, title, summary, content_status, author, site_name, platform, source_id, published_at,
+         first_seen_at, last_seen_at, title_fp, metrics, image_url, run_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      url, key, title, summary, contentStatus, cleanText(raw.author ?? "", 80) || null,
+      cleanText(raw.siteName ?? "", 60) || null, platform, source.id, publishedAt, now, now, titleFingerprint(title),
+      JSON.stringify(metrics), sanitizeImageUrl(raw.imageUrl), runId,
+    );
+    const body = contentStatus === "ok" ? content : "";
+    if (body || rawJson !== "{}") saveItemContent(r.lastInsertRowid, body, rawJson);
+    return r.lastInsertRowid;
+  });
+  return { id, isNew: true, item: getItemWithContent(id)! };
 }
 
 /** 新闻类内容命中了项目但没有正文：排队抓详情页。 */
@@ -116,11 +144,12 @@ export type MentionInfo = { via: "search" | "feed" | "ingest" | "rematch"; query
  */
 export function createMention(project: { id: number; aiEnabled: boolean }, item: ItemRow, info: MentionInfo): number | null {
   const now = nowIso();
+  // 标题指纹、来源冗余存一份：转载折叠、按来源筛选与统计不用再关联内容表
   const r = run(
-    `INSERT OR IGNORE INTO mentions (project_id, item_id, via, query, terms, matched_at, published_at, platform, ai_status, updated_at, run_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO mentions (project_id, item_id, via, query, terms, matched_at, published_at, platform, ai_status, updated_at, run_id, title_fp, source_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     project.id, item.id, info.via, info.query, JSON.stringify(info.terms.slice(0, 10)), now, item.published_at ?? item.first_seen_at,
-    item.platform, project.aiEnabled ? "pending" : "skipped", now, info.runId ?? null,
+    item.platform, project.aiEnabled ? "pending" : "skipped", now, info.runId ?? null, item.title_fp, item.source_id,
   );
   return r.changes ? r.lastInsertRowid : null;
 }

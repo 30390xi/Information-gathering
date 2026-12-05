@@ -7,6 +7,18 @@ export type Param = string | number | bigint | null | Uint8Array;
 
 let db: DatabaseSync | null = null;
 
+/**
+ * 舆情的有效情感标签：人工校正优先；判为不相关的单独计；还没分析的算 pending。
+ * 存在 mentions.label 列里，由触发器维护（迁移 v6）。不用生成列：SQLite 里只要查询用到生成列，
+ * 任何索引都不能直接满足查询（必须回表），30 万条时按项目聚合要慢十几倍。
+ */
+const labelCase = (row: string) => `CASE
+    WHEN COALESCE(${row}manual_relevant, ${row}relevant, 1) = 0 THEN 'irrelevant'
+    WHEN COALESCE(${row}manual_sentiment, ${row}sentiment) IS NULL THEN 'pending'
+    WHEN COALESCE(${row}manual_sentiment, ${row}sentiment) >= 4 THEN 'positive'
+    WHEN COALESCE(${row}manual_sentiment, ${row}sentiment) <= 2 THEN 'negative'
+    ELSE 'neutral' END`;
+
 /** 迁移按顺序执行，user_version 记录执行到第几步。只能追加，不能改已发布的步骤。 */
 const MIGRATIONS: string[] = [
   /* v1 */ `
@@ -239,6 +251,50 @@ const MIGRATIONS: string[] = [
   CREATE INDEX IF NOT EXISTS idx_alerts_open ON alerts(status, kind, target);
   CREATE INDEX IF NOT EXISTS idx_alerts_time ON alerts(opened_at DESC);
   `,
+  /* v6：数据多了以后的性能（实测 30 万条内容时，项目列表、统计、跨项目列表、按来源筛选慢 5–20 倍）。
+     1. 正文和原始数据拆到 item_bodies：正文让 items 每行都很大，扫描时读哪一列都要读同样多的数据页；拆开后扫描内容表快约 8 倍。
+     2. 舆情冗余一份标题指纹和来源：转载折叠、同组转载、按来源筛选与统计不用再关联内容表。
+     3. 有效情感标签存成 label 列（触发器维护），可以建索引。
+     4. 覆盖索引（查询只读索引、不回表）：按项目聚合、跨项目按时间、项目内按时间、按来源、近 7 天各来源命中、今日已研判；
+        部分索引只收未删除的舆情，所以列里也放 deleted_at（SQLite 只有这样才认为索引包含了查询要的所有列）。 */ `
+  CREATE TABLE IF NOT EXISTS item_bodies (
+    item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    content TEXT NOT NULL DEFAULT '',
+    raw     TEXT NOT NULL DEFAULT '{}'
+  );
+  INSERT INTO item_bodies (item_id, content, raw) SELECT id, content, raw FROM items WHERE content != '' OR raw NOT IN ('{}', '');
+  ALTER TABLE items DROP COLUMN content;
+  ALTER TABLE items DROP COLUMN raw;
+  CREATE INDEX IF NOT EXISTS idx_items_source ON items(source_id, first_seen_at);
+  CREATE INDEX IF NOT EXISTS idx_items_platform ON items(platform, first_seen_at);
+
+  ALTER TABLE mentions ADD COLUMN title_fp TEXT NOT NULL DEFAULT '';
+  ALTER TABLE mentions ADD COLUMN source_id TEXT NOT NULL DEFAULT '';
+  ALTER TABLE mentions ADD COLUMN label TEXT NOT NULL DEFAULT 'pending';
+  UPDATE mentions SET title_fp = COALESCE(i.title_fp, ''), source_id = COALESCE(i.source_id, ''), label = ${labelCase("mentions.")}
+    FROM items i WHERE i.id = mentions.item_id;
+  CREATE TRIGGER IF NOT EXISTS trg_mentions_label_insert AFTER INSERT ON mentions
+    WHEN NEW.label IS NOT ${labelCase("NEW.")}
+  BEGIN
+    UPDATE mentions SET label = ${labelCase("NEW.")} WHERE id = NEW.id;
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_mentions_label_update AFTER UPDATE OF manual_relevant, relevant, manual_sentiment, sentiment, label ON mentions
+    WHEN NEW.label IS NOT ${labelCase("NEW.")}
+  BEGIN
+    UPDATE mentions SET label = ${labelCase("NEW.")} WHERE id = NEW.id;
+  END;
+
+  CREATE INDEX IF NOT EXISTS idx_mentions_fp ON mentions(project_id, title_fp, deleted_at, id);
+  CREATE INDEX IF NOT EXISTS idx_mentions_live ON mentions(project_id, label, state, ai_status, matched_at, title_fp, deleted_at) WHERE deleted_at IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_mentions_live_pub ON mentions(published_at, project_id, label, risk, deleted_at) WHERE deleted_at IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_mentions_live_project_pub ON mentions(project_id, published_at, label, platform, risk, category, source_id, deleted_at) WHERE deleted_at IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_mentions_live_source ON mentions(source_id, published_at, deleted_at) WHERE deleted_at IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_mentions_live_matched ON mentions(matched_at, source_id, deleted_at) WHERE deleted_at IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_mentions_ai_done ON mentions(ai_at) WHERE ai_status = 'done';
+  -- 「内容有没有被项目命中」只查索引不回表（内容库的命中筛选、项目标签）
+  DROP INDEX IF EXISTS idx_mentions_item;
+  CREATE INDEX idx_mentions_item ON mentions(item_id, deleted_at);
+  `,
 ];
 
 export function dbPath(): string {
@@ -254,15 +310,21 @@ export function getDb(): DatabaseSync {
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec("PRAGMA busy_timeout = 20000;");
-  db.exec("PRAGMA cache_size = -16000;");
+  // WAL 模式下 NORMAL 是官方推荐的设置：断电最多丢最后几个事务，不会损坏数据库
+  db.exec("PRAGMA synchronous = NORMAL;");
+  // 页缓存 64 MB、内存映射 256 MB（只是地址空间，实际占用由系统按需分配和回收）
+  db.exec("PRAGMA cache_size = -65536;");
+  if (path !== ":memory:") db.exec("PRAGMA mmap_size = 268435456;");
   return db;
 }
 
-export function migrate(): number {
+/** 执行迁移到最新（target 只给测试用：停在旧版本，用来验证升级） */
+export function migrate(target = MIGRATIONS.length): number {
   const conn = getDb();
   const row = conn.prepare("PRAGMA user_version").get() as { user_version: number } | undefined;
   const current = Number(row?.user_version ?? 0);
-  for (let v = current; v < MIGRATIONS.length; v += 1) {
+  for (let v = current; v < target; v += 1) {
+    if (v === 5 && current > 0) console.log("[yuqing] 正在优化数据库结构（拆分正文、建索引），只做这一次：数万条内容约几秒，几十万条约一两分钟……");
     conn.exec("BEGIN");
     try {
       conn.exec(MIGRATIONS[v]!);
@@ -273,7 +335,30 @@ export function migrate(): number {
       throw err;
     }
   }
-  return MIGRATIONS.length;
+  if (current > 0 && current < target) {
+    // 结构变了，更新统计信息（抽样，很快），查询规划器才会选对新索引
+    conn.exec("PRAGMA optimize = 0x10002");
+    if (current < 6 && target >= 6) compactAfterSplit(conn);
+  }
+  return Math.max(current, target);
+}
+
+/** v6 把正文挪走后，原来的位置成了空闲页（约占文件的三分之一），整理一次把文件缩回去；空间不够等失败时不影响启动 */
+function compactAfterSplit(conn: DatabaseSync): void {
+  const num = (sql: string) => Number(Object.values(conn.prepare(sql).get() ?? {})[0] ?? 0);
+  const pages = num("PRAGMA page_count");
+  const free = num("PRAGMA freelist_count");
+  if (free < 2560 || free < pages / 5) return; // 空闲不到 10 MB 或不到两成就不整理
+  const t = Date.now();
+  try {
+    conn.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    conn.exec("VACUUM");
+    console.log(`[yuqing] 数据库整理完成，回收 ${Math.round((free * num("PRAGMA page_size")) / 1048576)} MB，用时 ${Math.round((Date.now() - t) / 1000)} 秒`);
+  } catch (err) {
+    console.warn(`[yuqing] 数据库整理未完成（不影响使用，空闲空间会被新数据复用）：${(err as Error).message}`);
+  } finally {
+    conn.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  }
 }
 
 /** 测试用：关闭并丢弃当前连接（内存库会随之清空）。 */

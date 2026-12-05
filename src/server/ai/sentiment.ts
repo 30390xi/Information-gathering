@@ -273,8 +273,8 @@ export async function drainAiQueue(opts: { maxRows?: number } = {}): Promise<num
     lastBlockReason = null;
     const now = Date.now();
     const rows = all<PendingRow>(
-      `SELECT m.id, m.project_id, m.ai_attempts, m.published_at, i.title, i.summary, i.content, i.author, i.site_name, i.platform
-         FROM mentions m JOIN items i ON i.id = m.item_id
+      `SELECT m.id, m.project_id, m.ai_attempts, m.published_at, i.title, i.summary, COALESCE(b.content, '') AS content, i.author, i.site_name, i.platform
+         FROM mentions m JOIN items i ON i.id = m.item_id LEFT JOIN item_bodies b ON b.item_id = i.id
         WHERE m.ai_status = 'pending' AND m.deleted_at IS NULL AND (m.ai_next_at IS NULL OR m.ai_next_at <= ?)
           AND (i.content_status != 'pending' OR m.matched_at <= ?)
         ORDER BY m.id DESC LIMIT ?`,
