@@ -176,6 +176,38 @@ export function highlightRanges(original: string, terms: readonly CompiledTerm[]
   return mergeRanges(ranges).slice(0, maxRanges);
 }
 
+export type HitKind = "keyword" | "must";
+export type Hit = { start: number; end: number; kind: HitKind; term: string };
+
+/**
+ * 原文里全部的关键词命中（UTF-16 下标，左闭右开），按位置排序、互不重叠，并标明是哪个词、主体词还是限定词。
+ * 和 highlightRanges 一样走带位置映射的归一化，繁简、全半角、大小写都能对上。重叠时主体词优先，其次取长的。
+ */
+export function findHits(original: string, terms: readonly { term: CompiledTerm; kind: HitKind }[], max = 300): Hit[] {
+  if (!original || !terms.length || max <= 0) return [];
+  const { text, map } = normalizeWithMap(original);
+  const found: Hit[] = [];
+  for (const { term, kind } of terms) {
+    for (const at of findTerm(text, term, max)) {
+      const start = map[at];
+      const endOrig = map[at + term.norm.length - 1];
+      if (start === undefined || endOrig === undefined) continue;
+      const cp = original.codePointAt(endOrig) ?? 0;
+      found.push({ start, end: endOrig + (cp > 0xffff ? 2 : 1), kind, term: term.raw });
+    }
+  }
+  found.sort((a, b) => a.start - b.start || (a.kind === b.kind ? b.end - a.end : a.kind === "keyword" ? -1 : 1));
+  const out: Hit[] = [];
+  let lastEnd = 0;
+  for (const h of found) {
+    if (h.start < lastEnd) continue;
+    out.push(h);
+    lastEnd = h.end;
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 /**
  * 截一段围绕第一个命中的摘要，并给出摘要内的高亮区间。
  * 没有命中时取开头。

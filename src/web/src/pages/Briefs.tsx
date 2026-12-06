@@ -13,7 +13,7 @@ import { useApi } from "../lib/hooks.ts";
 import { fmtAgo, fmtClock, fmtDate, fmtDayCn, fmtNum, fmtTime, shiftDay, todayDay, weekdayOf } from "../lib/format.ts";
 import { navigate } from "../lib/router.ts";
 import { BarList, ShareBar, Waveform } from "../charts.tsx";
-import { Button, Dialog, Empty, ErrorNote, Field, Pager, Panel, RiskTag, Segmented, Spinner, cx, useToast } from "../ui.tsx";
+import { Button, Dialog, Empty, ErrorNote, Field, OriginLink, Pager, Panel, RiskTag, Segmented, Spinner, cx, useToast } from "../ui.tsx";
 import { useProjects } from "../App.tsx";
 
 /* ------------------------------------------------------------------ *
@@ -570,9 +570,9 @@ export function BriefDocument({ brief: b }: { brief: BriefView & { content: Brie
                       <ul className="mt-3 list-none space-y-1 p-0 text-[13px]">
                         {e.refs.map((r) => (
                           <li key={r.mentionId} className="flex flex-wrap gap-x-2">
-                            <a href={r.url} target="_blank" rel="noreferrer noopener" className="min-w-0 text-ink underline-offset-2 hover:underline">
+                            <OriginLink url={r.url} className="min-w-0 text-ink underline-offset-2 hover:underline">
                               {r.title}
-                            </a>
+                            </OriginLink>
                             <span className="text-ink-3">
                               {r.source} · {fmtTime(r.publishedAt)}
                             </span>

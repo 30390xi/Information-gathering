@@ -10,7 +10,7 @@
  */
 import { all, get, nowIso, parseJson, run } from "../db.ts";
 import { cookieStatus, getAlertRules, getBriefSchedule } from "../settings.ts";
-import { collectorStatus, listSources } from "../collect/sources.ts";
+import { collectorStatus, isCollectorSource, listSources } from "../collect/sources.ts";
 import { alertChannels, pushToAlertChannels, type Message } from "../brief/push.ts";
 import type { AlertKind, AlertLevel, AlertRules, AlertView, AlertsResponse, BriefPushResult } from "../../shared/types.ts";
 
@@ -62,7 +62,7 @@ function linkOf(kind: AlertKind, target: string): string | null {
 
 /** 用了本机采集器（启用了抖音、小红书这类采集器源）才检查它 */
 function collectorInUse(): boolean {
-  return listSources().some((s) => s.type === "local" && s.enabled && (s.config as { site?: string }).site !== "push");
+  return listSources().some((s) => s.enabled && isCollectorSource(s));
 }
 
 /* ------------------------------------------------------------------ *

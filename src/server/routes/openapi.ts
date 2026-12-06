@@ -10,7 +10,7 @@ export function openApiSpec(): Record<string, unknown> {
       url: { type: "string", description: "原文链接" },
       summary: { type: "string" },
       content: { type: "string", description: "正文（仅详情接口返回）" },
-      platform: { type: "string", enum: ["news", "weibo", "douyin", "xhs", "video", "web", "forum", "other"] },
+      platform: { type: "string", enum: ["news", "weibo", "wechat", "douyin", "xhs", "video", "web", "forum", "other"] },
       platformName: { type: "string" },
       source: { type: "string", description: "采集来源（信息源名称）" },
       siteName: { type: "string", nullable: true, description: "媒体或站点名" },

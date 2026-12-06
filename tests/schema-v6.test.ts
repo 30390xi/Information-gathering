@@ -64,7 +64,8 @@ test("升级到 v6：正文拆到 item_bodies，舆情回填标题指纹、来�
   }
 
   migrate();
-  assert.equal(get<{ user_version: number }>("PRAGMA user_version")!.user_version, 6);
+  // 升级到最新版本（v6 之后还有新的迁移）
+  assert.ok(get<{ user_version: number }>("PRAGMA user_version")!.user_version >= 6);
   const itemCols = all<{ name: string }>("PRAGMA table_info(items)").map((c) => c.name);
   assert.ok(!itemCols.includes("content") && !itemCols.includes("raw"));
   assert.deepEqual(all<object>("SELECT item_id, content, raw FROM item_bodies ORDER BY item_id").map((r) => ({ ...r })), [

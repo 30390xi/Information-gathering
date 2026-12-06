@@ -5,7 +5,7 @@ import { cleanSo360Url, parseSo360, so360Url } from "../src/server/collect/searc
 import { buildDeepseekQueries, markdownToText, platformOfUrl, searchDeepseek } from "../src/server/collect/search/deepseek.ts";
 import { extractArticle, parseCnDateTime } from "../src/server/lib/article.ts";
 import { decode } from "../src/server/lib/http.ts";
-import { extractJsonList, fillTemplate } from "../src/server/collect/extract.ts";
+import { extractJsonList, feedToRawItems, fillTemplate } from "../src/server/collect/extract.ts";
 import { titleFingerprint } from "../src/server/collect/store.ts";
 import { toCsv } from "../src/server/lib/csv.ts";
 
@@ -133,4 +133,49 @@ test("CSV：带 BOM、转义引号与换行、防公式注入", () => {
   assert.ok(csv.startsWith("﻿标题,分数\r\n"));
   assert.match(csv, /"含,逗号和""引号""",2/);
   assert.match(csv, /'=HYPERLINK\(\),/);
+});
+
+test("公众号文章：正文、公众号名称、发布时间（写在页面脚本里）", () => {
+  const html = `<!DOCTYPE html><html><head>
+    <meta property="og:title" content="九寨沟冬季门票优惠来了" />
+    <meta property="og:site_name" content="微信公众平台" />
+    <meta name="author" content="小九" />
+  </head><body>
+    <div id="img-content">
+      <h1 class="rich_media_title" id="activity-name">九寨沟冬季门票优惠来了</h1>
+      <div id="meta_content"><span class="rich_media_meta">原创</span><a id="js_name" href="javascript:void(0);">九寨沟发布</a><em id="publish_time"></em></div>
+      <div class="rich_media_content js_underline_content" id="js_content" style="visibility: hidden;">
+        <section><p>即日起至明年3月31日，九寨沟景区实行冬季门票价格，门票由旺季的169元调整为80元，观光车票价格不变。</p>
+        <p>景区提醒游客提前通过官方渠道实名预约，错峰出行，注意防寒保暖，冰雪路段请听从工作人员引导。</p></section>
+      </div>
+    </div>
+    <script type="text/javascript">var nickname = htmlDecode("九寨沟发布"); var ct = "1733369400";</script>
+  </body></html>`;
+  const a = extractArticle(html);
+  assert.equal(a.title, "九寨沟冬季门票优惠来了");
+  assert.equal(a.siteName, "九寨沟发布");
+  assert.equal(a.author, "小九");
+  assert.equal(a.publishedAt, new Date(1733369400 * 1000).toISOString());
+  assert.match(a.content, /冬季门票价格[\s\S]*防寒保暖/);
+});
+
+test("WeWe RSS 的公众号订阅（Atom）：标题、文章链接、公众号名、发布时间", () => {
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>https://wewe.example.com/feeds/all.atom</id>
+  <title>WeWe-RSS All</title>
+  <updated>2026-12-05T02:00:00.000Z</updated>
+  <entry>
+    <title type="html"><![CDATA[九寨沟冬季门票优惠来了]]></title>
+    <id>https://mp.weixin.qq.com/s/AbCdEf123</id>
+    <link href="https://mp.weixin.qq.com/s/AbCdEf123"/>
+    <updated>2026-12-05T01:30:00.000Z</updated>
+    <author><name>九寨沟发布</name></author>
+  </entry>
+</feed>`;
+  const [it] = feedToRawItems(xml, { limit: 10 });
+  assert.equal(it?.title, "九寨沟冬季门票优惠来了");
+  assert.equal(it?.url, "https://mp.weixin.qq.com/s/AbCdEf123");
+  assert.equal(it?.author, "九寨沟发布");
+  assert.equal(it?.publishedAt, "2026-12-05T01:30:00.000Z");
 });

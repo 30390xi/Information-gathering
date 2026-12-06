@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { FlaskConical, Plus, Trash2, X } from "lucide-react";
 import type { Platform, SourceType, SourceView } from "../../../shared/types.ts";
-import { PLATFORM_LABEL, PLATFORMS, SOURCE_TYPES } from "../../../shared/types.ts";
+import { COLLECTOR_WITHIN_TEXT, DEFAULT_COLLECTOR_OPTIONS, PLATFORM_LABEL, PLATFORMS, SOURCE_TYPES } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
 import { useApi } from "../lib/hooks.ts";
 import { fmtTime } from "../lib/format.ts";
@@ -69,6 +69,57 @@ function newDraft(kind: Kind): Draft {
   return { ...base, type: kind, config: { url: "" } };
 }
 
+/** 抖音、小红书的搜索方式：随采集任务下发给本机采集器，不用改采集器脚本 */
+function CollectorOptionsPanel({ site, config, onChange }: { site: string; config: Record<string, unknown>; onChange: (patch: Record<string, unknown>) => void }) {
+  const sort = config.sort === "general" ? "general" : "latest";
+  const within = [0, 1, 7, 180].includes(Number(config.within)) ? Number(config.within) : DEFAULT_COLLECTOR_OPTIONS.within;
+  const comments = Number(config.comments ?? 0) || 0;
+  return (
+    <Panel title="搜索方式">
+      <div className="grid gap-5 sm:grid-cols-3">
+        <Field label="排序" hint="按最新发布，比「综合」少抓几个月前的老爆款。">
+          <select className="field" value={sort} onChange={(e) => onChange({ sort: e.target.value })}>
+            <option value="latest">最新发布</option>
+            <option value="general">综合</option>
+          </select>
+        </Field>
+        <Field label="发布时间" hint={site === "xhs" ? "小红书页面上找得到筛选项时才生效。" : "采集每 5 小时一轮时，选 24 小时内最省事。"}>
+          <select className="field" value={within} onChange={(e) => onChange({ within: Number(e.target.value) })}>
+            {[1, 7, 180, 0].map((d) => (
+              <option key={d} value={d}>
+                {COLLECTOR_WITHIN_TEXT[d as 0 | 1 | 7 | 180]}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="热门评论" hint="新内容打开详情页带回高赞评论给 AI 研判；每条多等十几秒，也更容易触发验证。">
+          <select className="field" value={comments} onChange={(e) => onChange({ comments: Number(e.target.value) })}>
+            <option value={0}>不抓</option>
+            <option value={5}>每条带回 5 条</option>
+            <option value={10}>每条带回 10 条</option>
+            <option value={20}>每条带回 20 条</option>
+          </select>
+        </Field>
+      </div>
+      <p className="mt-3 text-[13px] text-ink-3">改完保存后，采集器下一轮取任务时生效（需要 2026-12 之后的采集器脚本）。</p>
+    </Panel>
+  );
+}
+
+/** 常用模板：点一下预填好，改改就能保存 */
+const TEMPLATES: { title: string; text: string; draft: () => Draft }[] = [
+  {
+    title: "公众号文章（DeepSeek 联网搜索）",
+    text: "用项目搜索词在 mp.weixin.qq.com 里搜被收录的公众号文章，适合广撒网。DeepSeek 按次计费（每千次约 5 元），建议只给需要的项目勾选。",
+    draft: () => ({ name: "公众号文章", type: "deepseek", platform: "wechat", scope: "project", enabled: true, fetchContent: false, intervalHours: 5, config: { sites: ["mp.weixin.qq.com"], days: 3, needContent: true } }),
+  },
+  {
+    title: "公众号订阅（WeWe RSS）",
+    text: "盯本地媒体号、文旅大 V、本地生活号：自己部署 WeWe RSS 并关注这些公众号，把它的订阅地址填进来，定时拉最新发文，系统自己抓正文、按关键词匹配。",
+    draft: () => ({ name: "重点公众号", type: "rss", platform: "wechat", scope: "public", enabled: true, fetchContent: true, intervalHours: 2, config: { url: "http://WeWe-RSS的地址:4000/feeds/all.atom" } }),
+  },
+];
+
 type TestResult = { ok: boolean; items: { title: string; url: string; siteName?: string | null; publishedAt?: string | null; summary?: string | null }[]; error: string | null; ms: number };
 
 export function SourceEditor({ id }: { id: string | null }) {
@@ -103,6 +154,17 @@ export function SourceEditor({ id }: { id: string | null }) {
               <button type="button" onClick={() => setDraft(newDraft(k.kind))} className="h-full w-full rounded-lg border border-line bg-panel p-4 text-left transition-colors hover:border-btn">
                 <span className="block font-semibold">{k.title}</span>
                 <span className="mt-1 block text-[13px] leading-relaxed text-ink-2">{k.text}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <h2 className="mt-7 mb-3 text-[15px] font-semibold">常用模板</h2>
+        <ul className="grid list-none gap-3 p-0 md:grid-cols-2">
+          {TEMPLATES.map((t) => (
+            <li key={t.title}>
+              <button type="button" onClick={() => setDraft(t.draft())} className="h-full w-full rounded-lg border border-line bg-panel p-4 text-left transition-colors hover:border-btn">
+                <span className="block font-semibold">{t.title}</span>
+                <span className="mt-1 block text-[13px] leading-relaxed text-ink-2">{t.text}</span>
               </button>
             </li>
           ))}
@@ -366,7 +428,17 @@ export function SourceEditor({ id }: { id: string | null }) {
 
           {draft.type === "weibo" && <BuiltinNote text="微博需要登录状态才能搜索。在「系统设置 → 平台账号」粘贴 weibo.com 登录后的 Cookie。Cookie 失效后这里会显示原因。" href="#/settings/accounts" action="去粘贴 Cookie" />}
           {draft.type === "bili" && <BuiltinNote text="B 站视频搜索免登录，按发布时间取最新的视频。" />}
-          {draft.type === "local" && <BuiltinNote text={draft.config.site === "push" ? "外部系统或采购的数据服务通过开放接口 POST /open/v1/ingest 推送的内容都记在这个源下。" : "抖音、小红书需要登录且有反爬，由放在公司电脑上的本机采集器用浏览器采集后回传。"} href={draft.config.site === "push" ? "#/api" : "#/settings/collector"} action={draft.config.site === "push" ? "查看开放接口" : "查看本机采集器说明"} />}
+          {draft.type === "local" &&
+            (draft.config.site === "push" ? (
+              <BuiltinNote text="外部系统或采购的数据服务通过开放接口 POST /open/v1/ingest 推送的内容都记在这个源下。" href="#/api" action="查看开放接口" />
+            ) : draft.config.site === "manual" ? (
+              <BuiltinNote text="在「采集结果」或项目页点「补录舆情」手动录入的内容记在这个源下。" href="#/results" action="去补录" />
+            ) : (
+              <>
+                <BuiltinNote text="抖音、小红书需要登录且有反爬，由放在公司电脑上的本机采集器用浏览器采集后回传。" href="#/settings/collector" action="查看本机采集器说明" />
+                <CollectorOptionsPanel site={String(draft.config.site)} config={draft.config} onChange={(patch) => setDraft((d) => (d ? { ...d, config: { ...d.config, ...patch } } : d))} />
+              </>
+            ))}
 
           {error && <ErrorNote message={error} />}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">

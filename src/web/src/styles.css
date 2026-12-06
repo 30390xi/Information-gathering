@@ -30,6 +30,11 @@
   --color-on-neg: var(--c-on-neg);
   --color-on-neu: var(--c-on-neu);
   --color-on-pend: var(--c-on-pend);
+  /* 正文里的命中词：主体词荧光笔黄、当前定位到的那一处更深；有命中的段落左侧一条竖线；限定词浅灰底 */
+  --color-hl: var(--c-hl);
+  --color-hl-strong: var(--c-hl-strong);
+  --color-hl-bar: var(--c-hl-bar);
+  --color-hl-must: var(--c-hl-must);
   --color-bar: var(--c-bar);
   --color-grid: var(--c-grid);
   --color-axis: var(--c-axis);
@@ -72,6 +77,10 @@
   --c-on-neg: #ffffff;
   --c-on-neu: #0f172a;
   --c-on-pend: #0f172a;
+  --c-hl: #fde68a;
+  --c-hl-strong: #fbbf24;
+  --c-hl-bar: #f59e0b;
+  --c-hl-must: #e2e8f0;
   --c-bar: #94a3b8;
   --c-grid: #e2e8f0;
   --c-axis: #cbd5e1;
@@ -117,6 +126,10 @@
     --c-on-neg: #0f172a;
     --c-on-neu: #ffffff;
     --c-on-pend: #ffffff;
+    --c-hl: rgb(234 179 8 / 0.3);
+    --c-hl-strong: rgb(234 179 8 / 0.5);
+    --c-hl-bar: #eab308;
+    --c-hl-must: #334155;
     --c-bar: #475569;
     --c-grid: #1e293b;
     --c-axis: #334155;
@@ -149,6 +162,10 @@
   --c-on-neg: #0f172a;
   --c-on-neu: #ffffff;
   --c-on-pend: #ffffff;
+  --c-hl: rgb(234 179 8 / 0.3);
+  --c-hl-strong: rgb(234 179 8 / 0.5);
+  --c-hl-bar: #eab308;
+  --c-hl-must: #334155;
   --c-bar: #475569;
   --c-grid: #1e293b;
   --c-axis: #334155;
@@ -353,6 +370,10 @@
     --c-on-neg: #ffffff;
     --c-on-neu: #0f172a;
     --c-on-pend: #0f172a;
+    --c-hl: #fde68a;
+    --c-hl-strong: #fbbf24;
+    --c-hl-bar: #f59e0b;
+    --c-hl-must: #e2e8f0;
     --c-bar: #94a3b8;
     --c-grid: #e2e8f0;
     --c-axis: #cbd5e1;

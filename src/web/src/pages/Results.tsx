@@ -3,16 +3,17 @@
  * 传入 projectId 时只看这个项目（项目页的「采集结果」标签复用它）。
  */
 import { useEffect, useMemo, useState } from "react";
-import { Ban, CheckCheck, Download, Sparkles, Trash2, Undo2, X } from "lucide-react";
+import { Ban, CheckCheck, Download, FilePlus2, Sparkles, Trash2, Undo2, X } from "lucide-react";
 import type { MentionBatchAction, MentionView, Paged, SourceView } from "../../../shared/types.ts";
 import { PLATFORM_LABEL, PLATFORMS } from "../../../shared/types.ts";
 import { api, qs } from "../lib/api.ts";
 import { useApi } from "../lib/hooks.ts";
 import { fmtTime } from "../lib/format.ts";
 import { replaceQuery, useQueryNavigation } from "../lib/router.ts";
-import { MentionDrawer } from "../components/Mentions.tsx";
+import { MentionDrawer, useMentionNav } from "../components/Mentions.tsx";
+import { ManualEntryDialog } from "../components/ManualEntry.tsx";
 import { Checkbox, FormItem, LinkButton, Pagination, SearchForm, TD, TH, Toolbar, useSelection } from "../components/AdminTable.tsx";
-import { Button, Dialog, Empty, ErrorNote, RiskTag, ScoreTile, Spinner, cx, toneOf, useToast } from "../ui.tsx";
+import { Button, Dialog, Empty, ErrorNote, OriginLink, RiskTag, ScoreTile, Spinner, cx, toneOf, useToast } from "../ui.tsx";
 import { useProjects } from "../App.tsx";
 
 type Filters = { projectId: string; label: string; platform: string; risk: string; aiStatus: string; state: string; q: string; days: string; runId: string; source: string };
@@ -56,12 +57,13 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
   const [applied, setApplied] = useState<Filters>(draft);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [openId, setOpenId] = useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const params = requestParams(applied, projectId);
   const list = useApi<Paged<MentionView>>(`/api/mentions${qs({ ...params, page, pageSize })}`);
+  const { openId, setOpenId, nav } = useMentionNav(list.data, setPage);
   const pageIds = useMemo(() => (list.data?.items ?? []).map((m) => m.id), [list.data]);
   const sel = useSelection(pageIds);
 
@@ -241,6 +243,9 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
             <Download className="size-3.5" aria-hidden />
             导出
           </a>
+          <Button size="sm" icon={<FilePlus2 className="size-3.5" aria-hidden />} onClick={() => setManualOpen(true)} title="采集源没抓到的重要帖子、公众号文章，粘贴链接或标题正文补进来">
+            补录舆情
+          </Button>
           {applied.runId && (
             <span className="inline-flex items-center gap-1 rounded bg-sign-wash py-0.5 pr-1 pl-2 text-[13px]">
               采集批次 #{applied.runId}
@@ -295,9 +300,9 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
                         <ScoreTile tone={toneOf(m)} score={m.effective.score} size="sm" />
                       </td>
                       <td className={cx(TD, "max-w-[34em]")}>
-                        <a href={m.item.url} target="_blank" rel="noreferrer noopener" className={cx("line-clamp-2 text-ink no-underline hover:underline", m.state === "new" && !inTrash ? "font-semibold" : "")}>
+                        <OriginLink url={m.item.url} className={cx("line-clamp-2 text-ink no-underline hover:underline", m.state === "new" && !inTrash ? "font-semibold" : "")}>
                           {m.item.title}
-                        </a>
+                        </OriginLink>
                         {(m.ai.summary || m.item.summary) && <p className="mt-0.5 line-clamp-1 text-[13px] text-ink-3">{m.ai.summary || m.item.summary}</p>}
                       </td>
                       {!projectId && (
@@ -394,11 +399,28 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
         )}
       </section>
 
+      <ManualEntryDialog
+        open={manualOpen}
+        onClose={() => setManualOpen(false)}
+        projectId={projectId ?? (applied.projectId ? Number(applied.projectId) : null)}
+        onDone={(r) => {
+          setManualOpen(false);
+          void list.reload();
+          void reloadProjects();
+          setOpenId(r.mentionId);
+        }}
+      />
+
       <MentionDrawer
         id={openId}
+        nav={nav}
         onClose={() => setOpenId(null)}
         onChange={(v) => {
           updateRow(v);
+          void reloadProjects();
+        }}
+        onBulkChange={() => {
+          void list.reload();
           void reloadProjects();
         }}
       />

@@ -126,7 +126,8 @@ export function renderMarkdown(meta: BriefMeta, c: BriefContent): string {
     if (e.suggestion) L.push(`- 建议：${mdText(e.suggestion)}`);
     if (e.refs.length) {
       L.push("- 原文：");
-      for (const r of e.refs) L.push(`  - [${mdText(r.title)}](${mdUrl(r.url)})（${mdText(r.source)} · ${shortTime(r.publishedAt)}）`);
+      // 手动补录时只贴了标题和正文的没有链接，只写标题
+      for (const r of e.refs) L.push(`  - ${r.url ? `[${mdText(r.title)}](${mdUrl(r.url)})` : mdText(r.title)}（${mdText(r.source)} · ${shortTime(r.publishedAt)}）`);
     }
     L.push("");
   });
@@ -192,10 +193,10 @@ function chatLines(meta: BriefMeta, c: BriefContent, o: ChatOptions, level: numb
   c.events.forEach((e, i) => {
     const tags = [e.projectName, `${RISK_LABEL[e.level]}风险`, e.count > 1 ? `${e.count} 条` : null].filter(Boolean).join(" · ");
     const ref = e.refs[0];
-    if (md) L.push(`${i + 1}. ${ref && level < 3 ? `[${mdText(e.title)}](${mdUrl(ref.url)})` : mdText(e.title)}（${tags}）`);
+    if (md) L.push(`${i + 1}. ${ref?.url && level < 3 ? `[${mdText(e.title)}](${mdUrl(ref.url)})` : mdText(e.title)}（${tags}）`);
     else L.push(`${i + 1}. ${e.title}（${tags}）`);
     if (e.summary && level < 2) L.push(`   ${md ? mdText(e.summary) : e.summary}`);
-    if (!md && ref && level < 3) L.push(`   ${ref.url}`);
+    if (!md && ref?.url && level < 3) L.push(`   ${ref.url}`);
   });
   L.push("");
 

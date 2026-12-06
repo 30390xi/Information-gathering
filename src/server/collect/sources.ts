@@ -20,6 +20,8 @@ import {
   type SourceScope,
   type SourceType,
   type SourceView,
+  DEFAULT_COLLECTOR_OPTIONS,
+  type CollectorOptions,
 } from "../../shared/types.ts";
 
 export type SourceRow = {
@@ -96,7 +98,25 @@ const SEEDS: Seed[] = [
   { id: "xhs", name: "小红书", type: "local", platform: "xhs", scope: "public", config: { site: "xhs" }, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
   // 采购的数据服务、自家其他系统通过开放接口 POST /open/v1/ingest 推送进来的内容
   { id: "push", name: "接口推送", type: "local", platform: "other", scope: "public", config: { site: "push" }, enabled: true, fetchContent: true, intervalHours: 5, builtin: true },
+  // 后台「补录舆情」手动录入的内容
+  { id: "manual", name: "手动补录", type: "local", platform: "other", scope: "public", config: { site: "manual" }, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
 ];
+
+/** 抖音、小红书的搜索方式（存在源的配置里，随采集任务下发给本机采集器） */
+export function cleanCollectorOptions(input: Record<string, unknown>): CollectorOptions {
+  const within = Number(input.within ?? DEFAULT_COLLECTOR_OPTIONS.within);
+  const comments = Math.round(Number(input.comments ?? DEFAULT_COLLECTOR_OPTIONS.comments));
+  return {
+    sort: input.sort === "general" ? "general" : "latest",
+    within: within === 0 || within === 1 || within === 7 || within === 180 ? within : DEFAULT_COLLECTOR_OPTIONS.within,
+    comments: Number.isFinite(comments) ? Math.min(Math.max(comments, 0), 20) : 0,
+  };
+}
+
+/** 由本机采集器采集的源（抖音、小红书）；同为 local 类型的「接口推送」「手动补录」不算 */
+export function isCollectorSource(s: Pick<SourceRow, "type" | "config">): boolean {
+  return s.type === "local" && (s.config.site === "douyin" || s.config.site === "xhs");
+}
 
 /** 首次启动时放一个专属源示例，演示「按域名站内搜索」；可以随意修改或删除。 */
 const EXAMPLES: Seed[] = [
@@ -202,13 +222,15 @@ export function recordCollectorHeartbeat(body: Record<string, unknown>): Collect
       };
     }
   }
+  // 心跳时间和「最后连接」用同一个时刻（分两次取时钟可能差一毫秒）
+  const now = nowIso();
   const next: StoredCollector = {
-    heartbeatAt: nowIso(),
+    heartbeatAt: now,
     intervalMinutes: Number.isFinite(minutes) && minutes >= 1 && minutes <= 240 ? Math.round(minutes) : prev.intervalMinutes ?? 10,
     sites,
   };
   setSetting("collector_status", next);
-  markCollectorSeen();
+  setSetting("collector_last_seen", now);
   return collectorStatus();
 }
 
@@ -221,7 +243,7 @@ export function collectorStatus(): CollectorStatus {
 export function sourceAvailability(source: SourceRow): { available: boolean; reason: string | null } {
   if (source.type === "weibo" && !getCookieHeader("weibo")) return { available: false, reason: "未配置微博 Cookie" };
   if (source.type === "deepseek" && !deepseekKeyFor(source)) return { available: false, reason: "未配置 DeepSeek 密钥" };
-  if (source.type === "local" && source.config.site !== "push") {
+  if (isCollectorSource(source)) {
     const seen = collectorLastSeen();
     if (!seen || Date.now() - Date.parse(seen) > 24 * 3_600_000) return { available: false, reason: "本机采集器 24 小时内没有连接" };
   }
@@ -295,8 +317,11 @@ export function cleanSourceConfig(type: SourceType, input: Record<string, unknow
     case "bili":
     case "weibo":
       return {};
-    case "local":
-      return { site: input.site === "xhs" || input.site === "push" ? input.site : "douyin" };
+    case "local": {
+      const site = input.site === "xhs" || input.site === "push" || input.site === "manual" ? input.site : "douyin";
+      if (site !== "douyin" && site !== "xhs") return { site };
+      return { site, ...cleanCollectorOptions(input) };
+    }
     case "rss":
     case "html":
     case "json":

@@ -6,11 +6,12 @@ import { api } from "../lib/api.ts";
 import { useApi, useDebounced } from "../lib/hooks.ts";
 import { fmtTime } from "../lib/format.ts";
 import { navigate } from "../lib/router.ts";
-import { Button, Dialog, ErrorNote, Field, Panel, Spinner, TagInput, Toggle, cx, useToast } from "../ui.tsx";
+import { Button, Dialog, ErrorNote, Field, OriginLink, Panel, Spinner, TagInput, Toggle, cx, useToast } from "../ui.tsx";
 import { useProjects } from "../App.tsx";
 import { ProjectHeader } from "./ProjectPage.tsx";
+import { BlocklistEditor } from "../components/Blocklist.tsx";
 
-type Preview = { scanned: number; matched: number; samples: { title: string; url: string; siteName: string | null; platform: string; publishedAt: string | null; terms: string[] }[] };
+type Preview = { scanned: number; matched: number; blocked: number; samples: { title: string; url: string; siteName: string | null; platform: string; publishedAt: string | null; terms: string[] }[] };
 
 const EMPTY: ProjectInput = {
   name: "",
@@ -21,6 +22,8 @@ const EMPTY: ProjectInput = {
   searchQueries: [],
   sourceIds: [],
   excludedSourceIds: [],
+  blockedAuthors: [],
+  blockedDomains: [],
   intervalHours: 5,
   aiEnabled: true,
   enabled: true,
@@ -54,6 +57,8 @@ export function ProjectEditor({ id }: { id: number | null }) {
         searchQueries: p.searchQueries,
         sourceIds: p.sourceIds,
         excludedSourceIds: p.excludedSourceIds,
+        blockedAuthors: p.blockedAuthors,
+        blockedDomains: p.blockedDomains,
         intervalHours: p.intervalHours,
         aiEnabled: p.aiEnabled,
         enabled: p.enabled,
@@ -61,17 +66,17 @@ export function ProjectEditor({ id }: { id: number | null }) {
     }
   }, [id, existing.data, form]);
 
-  const ruleKey = useDebounced(form ? JSON.stringify([form.keywords, form.mustWords, form.excludeWords]) : "", 700);
+  const ruleKey = useDebounced(form ? JSON.stringify([form.keywords, form.mustWords, form.excludeWords, form.blockedAuthors, form.blockedDomains]) : "", 700);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   useEffect(() => {
     if (!ruleKey) return;
-    const [keywords, mustWords, excludeWords] = JSON.parse(ruleKey) as string[][];
+    const [keywords, mustWords, excludeWords, blockedAuthors, blockedDomains] = JSON.parse(ruleKey) as string[][];
     if (!keywords?.length) {
       setPreview(null);
       return;
     }
-    api.post<Preview>("/api/rules/preview", { keywords, mustWords, excludeWords, days: 30 }).then(
+    api.post<Preview>("/api/rules/preview", { keywords, mustWords, excludeWords, blockedAuthors, blockedDomains, days: 30 }).then(
       (r) => {
         setPreview(r);
         setPreviewError(null);
@@ -161,6 +166,18 @@ export function ProjectEditor({ id }: { id: number | null }) {
                 <TagInput label="搜索词" value={form.searchQueries} onChange={(v) => set("searchQueries", v)} placeholder="留空则用主体词" max={12} />
               </Field>
             </div>
+          </Panel>
+
+          <Panel title="黑名单">
+            <p className="mb-4 text-[13px] leading-relaxed text-ink-2">
+              反复出现的营销号、旅行社广告号、垃圾站，用排除词很难拦干净时加在这里。只对本项目生效：内容照常入库，只是不收进这个项目，也不会送 AI 研判。
+              所有项目都不想要的，加到「系统设置 → 采集与保留」的全局黑名单。
+            </p>
+            <BlocklistEditor
+              value={{ authors: form.blockedAuthors, domains: form.blockedDomains }}
+              onChange={(v) => setForm((f) => (f ? { ...f, blockedAuthors: v.authors, blockedDomains: v.domains } : f))}
+              scope={id}
+            />
           </Panel>
 
           <Panel title="信息源">
@@ -256,14 +273,19 @@ export function ProjectEditor({ id }: { id: number | null }) {
               <div>
                 <p className="text-[14px]">
                   最近 30 天的 <span className="num font-semibold">{preview.scanned}</span> 条内容里，有 <span className="num text-[18px] font-semibold">{preview.matched}</span> 条会被收录。
+                  {preview.blocked > 0 && (
+                    <span className="text-ink-2">
+                      另有 <span className="num font-semibold text-ink">{preview.blocked}</span> 条被黑名单拦下。
+                    </span>
+                  )}
                 </p>
                 <p className="mt-1 text-[12px] text-ink-3">只用库里已有的内容演示规则效果；保存后还会用搜索词去各平台搜新的。</p>
                 <ul className="mt-3 list-none space-y-2 p-0">
                   {preview.samples.slice(0, 8).map((s) => (
-                    <li key={s.url} className="text-[13px]">
-                      <a href={s.url} target="_blank" rel="noreferrer noopener" className="line-clamp-2 text-ink no-underline hover:underline">
+                    <li key={`${s.url}|${s.title}`} className="text-[13px]">
+                      <OriginLink url={s.url} className="line-clamp-2 text-ink no-underline hover:underline">
                         {s.title}
-                      </a>
+                      </OriginLink>
                       <span className="text-[12px] text-ink-3">
                         {s.siteName || PLATFORM_LABEL[s.platform as keyof typeof PLATFORM_LABEL] || ""} {fmtTime(s.publishedAt)} 命中「{s.terms.join("」「")}」
                       </span>

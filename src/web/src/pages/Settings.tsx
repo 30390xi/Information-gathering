@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { CircleCheck, CircleX, Info, PlugZap, TriangleAlert } from "lucide-react";
-import type { AiSettingsView, CollectorStatus, CollectSettings, CookieStatusView, WeiboAccountStatus } from "../../../shared/types.ts";
+import type { AiSettingsView, Blocklist, CollectorStatus, CollectSettings, CookieStatusView, WeiboAccountStatus } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
 import type { SettingsSection } from "../lib/router.ts";
 import { useApi } from "../lib/hooks.ts";
@@ -8,18 +8,20 @@ import { daysUntil, fmtAgo, fmtDate, fmtNum } from "../lib/format.ts";
 import { Button, ErrorNote, Field, Panel, Spinner, Toggle, cx, useToast } from "../ui.tsx";
 import { BriefSettingsSection } from "./BriefSettings.tsx";
 import { AiUsagePanel } from "./AiUsage.tsx";
+import { BlocklistEditor } from "../components/Blocklist.tsx";
 
 type CookieStatus = CookieStatusView;
 type SettingsResponse = {
   ai: AiSettingsView;
   collect: CollectSettings;
+  blocklist: Blocklist;
   cookies: CookieStatus;
   presets: Record<string, { label: string; baseUrl: string; model: string; extraBody: string; jsonMode: boolean; hint: string }>;
 };
 
 const SECTION_TITLE: Record<SettingsSection, { title: string; hint: string }> = {
   ai: { title: "AI 模型", hint: "研判用的大模型。默认 DeepSeek，也可以接任意 OpenAI 兼容的服务；下面能看到近 7 / 30 天的用量与预估费用。" },
-  collect: { title: "采集与保留", hint: "新项目的默认采集间隔、每次取多少条、正文兜底和数据保留时间。" },
+  collect: { title: "采集与保留", hint: "新项目的默认采集间隔、每次取多少条、正文兜底、数据保留时间，以及全局的作者 / 域名黑名单。" },
   accounts: { title: "平台账号", hint: "需要登录才能搜索的平台（目前是微博）。" },
   collector: { title: "本机采集器", hint: "抖音、小红书由放在公司电脑上的采集器采集后回传。" },
   brief: { title: "推送与预警", hint: "定时生成舆情日报、周报，系统出问题时实时预警，都推送到企业微信、钉钉、飞书群或自家平台。" },
@@ -38,7 +40,12 @@ export function SettingsPage({ section }: { section: SettingsSection }) {
         <p className="mt-1.5 text-ink-2">{meta.hint}设置保存在数据库里，改完立即生效。</p>
       </header>
       {section === "ai" && <AiSection initial={data.ai} presets={data.presets} blockReason={system.data?.aiBlockReason ?? null} pending={system.data?.pendingAi ?? 0} onSaved={() => void reload()} />}
-      {section === "collect" && <CollectSection initial={data.collect} hasDeepseek={data.ai.hasApiKey && /deepseek\.com/.test(data.ai.baseUrl)} />}
+      {section === "collect" && (
+        <>
+          <CollectSection initial={data.collect} hasDeepseek={data.ai.hasApiKey && /deepseek\.com/.test(data.ai.baseUrl)} />
+          <GlobalBlocklistSection initial={data.blocklist} />
+        </>
+      )}
       {section === "accounts" && <AccountsSection initial={data.cookies} />}
       {section === "collector" && <CollectorSection lastSeen={system.data?.collectorLastSeen ?? null} status={system.data?.collector ?? null} />}
       {section === "brief" && <BriefSettingsSection />}
@@ -210,6 +217,44 @@ function CollectSection({ initial, hasDeepseek }: { initial: CollectSettings; ha
           <Button variant="primary" busy={saving} onClick={() => void save()}>
             保存
           </Button>
+        </div>
+      </Panel>
+    </section>
+  );
+}
+
+/** 全局黑名单：所有项目都不要的营销号、广告号、垃圾站，采集时直接丢弃 */
+function GlobalBlocklistSection({ initial }: { initial: Blocklist }) {
+  const toast = useToast();
+  const [saved, setSaved] = useState(initial);
+  const [form, setForm] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const dirty = JSON.stringify(form) !== JSON.stringify(saved);
+  const save = async () => {
+    setSaving(true);
+    try {
+      const next = await api.put<Blocklist>("/api/settings/blocklist", form);
+      setSaved(next);
+      setForm(next);
+      toast("全局黑名单已保存，下一轮采集起生效");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <section id="blocklist" className="mt-6 scroll-mt-20">
+      <Panel title="全局黑名单">
+        <p className="mb-4 text-[13px] leading-relaxed text-ink-2">
+          固定几个营销号、旅行社广告号、垃圾站反复入库时加在这里：采集时直接丢弃，不入库、不匹配任何项目、不送 AI 研判，看板更干净也省 AI 费用。只想在某个项目里屏蔽的，在项目设置里加项目黑名单。在舆情详情里也可以一键屏蔽作者或网站。
+        </p>
+        <BlocklistEditor value={form} onChange={setForm} scope="all" />
+        <div className="mt-4 flex items-center gap-3">
+          <Button variant="primary" busy={saving} disabled={!dirty} onClick={() => void save()}>
+            保存
+          </Button>
+          {dirty && <span className="text-[13px] text-ink-3">有改动还没保存</span>}
         </div>
       </Panel>
     </section>

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, FileText, LoaderCircle, Play, Search } from "lucide-react";
+import { Download, FilePlus2, FileText, LoaderCircle, Play, Search } from "lucide-react";
 import type { MentionView, Paged, ProjectStats, ProjectView, SentimentLabel, SourceView } from "../../../shared/types.ts";
 import { PLATFORM_LABEL, PLATFORMS } from "../../../shared/types.ts";
 import { api, qs } from "../lib/api.ts";
@@ -7,7 +7,8 @@ import { useApi, useDebounced } from "../lib/hooks.ts";
 import { fmtAgo, fmtNum, fmtTime } from "../lib/format.ts";
 import { replaceQuery, useQueryNavigation, type ProjectTab } from "../lib/router.ts";
 import { BarList, ShareBar, Waveform } from "../charts.tsx";
-import { MentionDrawer, MentionRow } from "../components/Mentions.tsx";
+import { MentionDrawer, MentionRow, useMentionNav } from "../components/Mentions.tsx";
+import { ManualEntryDialog } from "../components/ManualEntry.tsx";
 import { Button, Empty, ErrorNote, Pager, Panel, Segmented, Spinner, StatusMark, Toggle, cx, projectStatus, useToast, type Tone } from "../ui.tsx";
 import { ResultsManager } from "./Results.tsx";
 import { RunsPage } from "./Runs.tsx";
@@ -152,7 +153,7 @@ function ProjectBoard({ p, query }: { p: ProjectView; query: URLSearchParams }) 
   const [days, setDays] = useState<number>(() => (RANGES.some((r) => r.value === Number(query.get("days"))) ? Number(query.get("days")) : 30));
   const [filters, setFilters] = useState<Filters>(() => readFilters(query));
   const [page, setPage] = useState(1);
-  const [openId, setOpenId] = useState<number | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
   const q = useDebounced(filters.q, 350);
   const stats = useApi<ProjectStats>(`/api/projects/${id}/stats?days=${days}`, { refreshMs: 60_000 });
   const sources = useApi<SourceView[]>("/api/sources");
@@ -172,6 +173,7 @@ function ProjectBoard({ p, query }: { p: ProjectView; query: URLSearchParams }) 
     pageSize: 30,
   })}`;
   const list = useApi<Paged<MentionView>>(listPath, { refreshMs: 60_000 });
+  const { openId, setOpenId, nav } = useMentionNav(list.data, setPage);
 
   useEffect(() => {
     replaceQuery({ days: days === 30 ? null : days, label: filters.label, platform: filters.platform, risk: filters.risk, source: filters.source, state: filters.state, q, sort: filters.sort === "published" ? null : filters.sort, fold: filters.fold ? null : "0" });
@@ -231,6 +233,15 @@ function ProjectBoard({ p, query }: { p: ProjectView; query: URLSearchParams }) 
           <Download className="size-3.5" aria-hidden />
           导出表格
         </a>
+        <button
+          type="button"
+          onClick={() => setManualOpen(true)}
+          title="采集源没抓到的重要帖子、公众号文章，粘贴链接或标题正文补进来"
+          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-panel px-3 text-[13px] font-medium text-ink hover:border-ink-3"
+        >
+          <FilePlus2 className="size-3.5" aria-hidden />
+          补录舆情
+        </button>
       </div>
 
       {s ? (
@@ -362,11 +373,28 @@ function ProjectBoard({ p, query }: { p: ProjectView; query: URLSearchParams }) 
         )}
       </section>
 
+      <ManualEntryDialog
+        open={manualOpen}
+        onClose={() => setManualOpen(false)}
+        projectId={id}
+        onDone={(r) => {
+          setManualOpen(false);
+          void list.reload();
+          void stats.reload();
+          setOpenId(r.mentionId);
+        }}
+      />
+
       <MentionDrawer
         id={openId}
+        nav={nav}
         onClose={() => setOpenId(null)}
         onChange={(v) => {
           updateRow(v);
+          void stats.reload();
+        }}
+        onBulkChange={() => {
+          void list.reload();
           void stats.reload();
         }}
       />

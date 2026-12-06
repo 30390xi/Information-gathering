@@ -6,11 +6,12 @@
  * 平台与信息源
  * ------------------------------------------------------------------ */
 
-export type Platform = "news" | "weibo" | "douyin" | "xhs" | "video" | "web" | "forum" | "other";
+export type Platform = "news" | "weibo" | "wechat" | "douyin" | "xhs" | "video" | "web" | "forum" | "other";
 
 export const PLATFORM_LABEL: Record<Platform, string> = {
   news: "新闻",
   weibo: "微博",
+  wechat: "公众号",
   douyin: "抖音",
   xhs: "小红书",
   video: "视频",
@@ -173,12 +174,27 @@ export type ProjectInput = {
   sourceIds: string[];
   /** 在本项目关闭的公共源（scope = public） */
   excludedSourceIds: string[];
+  /** 项目黑名单：这些作者 / 账号、网站的内容不收进本项目（内容照常入库） */
+  blockedAuthors: string[];
+  blockedDomains: string[];
   intervalHours: number;
   aiEnabled: boolean;
   enabled: boolean;
 };
 
 export type DailyBucket = { day: string; positive: number; neutral: number; negative: number; pending: number };
+
+/**
+ * 作者 / 域名黑名单。作者和内容的作者、来源名称比较（* 代表任意几个字）；
+ * 域名拦这个网站和全部子域名，可以带路径（example.com/abc）。
+ */
+export type Blocklist = { authors: string[]; domains: string[] };
+
+/** 已收录的舆情里来自黑名单作者 / 网站的（清理前先看一眼） */
+export type BlockedMatches = {
+  count: number;
+  samples: { id: number; title: string; url: string; projectName: string; who: string | null; by: string }[];
+};
 
 export type ProjectView = ProjectInput & {
   id: number;
@@ -234,7 +250,7 @@ export type MentionView = {
   projectName: string;
   matchedAt: string;
   updatedAt: string;
-  via: "search" | "feed" | "ingest" | "rematch";
+  via: "search" | "feed" | "ingest" | "rematch" | "manual";
   query: string | null;
   terms: string[];
   state: "new" | "read";
@@ -263,7 +279,24 @@ export type MentionView = {
   item: MentionItem;
 };
 
-export type MentionDetail = MentionView & { content: string };
+/** 视频、笔记的热门评论（本机采集器打开详情页读到的，按点赞排序） */
+export type ItemComment = { text: string; likes: number | null; author: string | null; ip: string | null };
+
+/** 本机采集器（抖音、小红书）的搜索方式：排序、只要多少天内发布的、每条新内容带回几条热门评论（0 = 不抓） */
+export type CollectorOptions = { sort: "latest" | "general"; within: 0 | 1 | 7 | 180; comments: number };
+export const DEFAULT_COLLECTOR_OPTIONS: CollectorOptions = { sort: "latest", within: 7, comments: 0 };
+export const COLLECTOR_WITHIN_TEXT: Record<CollectorOptions["within"], string> = { 1: "24 小时内", 7: "一周内", 180: "半年内", 0: "不限" };
+
+/** 原文里的一处关键词命中（UTF-16 下标，左闭右开）：主体词或限定词 */
+export type TextHit = { start: number; end: number; kind: "keyword" | "must"; term: string };
+
+export type MentionDetail = MentionView & {
+  content: string;
+  /** 热门评论（抖音、小红书，本机采集器开启「带回热门评论」后才有） */
+  comments: ItemComment[];
+  /** 标题、摘要、正文里命中项目主体词 / 限定词的位置，用于高亮（和匹配用同一套繁简、全半角、大小写规则） */
+  highlights: { title: TextHit[]; summary: TextHit[]; content: TextHit[] };
+};
 
 export type MentionFilter = {
   days?: number;
@@ -384,6 +417,8 @@ export type RunTask = {
   fetched: number;
   inserted: number;
   matched: number;
+  /** 被作者 / 域名黑名单拦下的条数（旧记录没有这个字段） */
+  blocked?: number;
   error: string | null;
   ms: number;
 };

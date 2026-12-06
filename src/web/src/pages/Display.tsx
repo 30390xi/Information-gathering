@@ -17,7 +17,7 @@ import { useApi, useMediaQuery, useNow, useSize } from "../lib/hooks.ts";
 import { fmtAgo, fmtClock, fmtDay, fmtNum, pct } from "../lib/format.ts";
 import { navigate, replaceQuery, useQueryNavigation } from "../lib/router.ts";
 import { FILL, ON_FILL, Waveform } from "../charts.tsx";
-import { Button, Dialog, Field, RISK_META, Segmented, Spinner, STATUS_META, TONE_TEXT, cx, statusFromWeek, useToast, type ProjectStatus, type Tone } from "../ui.tsx";
+import { Button, Dialog, Field, OriginLink, RISK_META, Segmented, Spinner, STATUS_META, TONE_TEXT, cx, statusFromWeek, useToast, type ProjectStatus, type Tone } from "../ui.tsx";
 
 /* ------------------------------------------------------------------ *
  * 进入 / 退出
@@ -861,9 +861,9 @@ function FeedItem({ m, now }: { m: MentionView; now: number }) {
         )}
         {fresh && <span className="ml-auto shrink-0 rounded-[0.3em] border border-neg/60 px-[0.4em] leading-snug text-ink">新</span>}
       </div>
-      <a href={m.item.url} target="_blank" rel="noreferrer noopener" className="mt-[0.35em] line-clamp-2 text-[1.0625em] leading-snug font-medium text-ink no-underline hover:underline">
+      <OriginLink url={m.item.url} className="mt-[0.35em] line-clamp-2 text-[1.0625em] leading-snug font-medium text-ink no-underline hover:underline">
         {m.item.title}
-      </a>
+      </OriginLink>
       {m.ai.summary && <p className="mt-[0.25em] line-clamp-1 text-[0.875em] text-ink-2">{m.ai.summary}</p>}
       {meta && <p className="mt-[0.2em] truncate text-[0.8125em] text-ink-3">{meta}</p>}
     </li>

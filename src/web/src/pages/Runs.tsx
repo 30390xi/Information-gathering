@@ -11,6 +11,11 @@ const STATUS_TEXT: Record<RunView["status"], string> = { running: "进行中", o
 const STATUS_DOT: Record<RunView["status"], string> = { running: "bg-pos", ok: "bg-ok", partial: "bg-mid", failed: "bg-high" };
 const KIND_TEXT: Record<RunView["kind"], string> = { project: "项目采集", feed: "订阅抓取", ingest: "接口推送" };
 
+/** 这一轮被作者 / 域名黑名单拦下的条数（各个任务加起来） */
+function blockedOf(r: RunView): number {
+  return r.tasks.reduce((n, t) => n + (t.blocked ?? 0), 0);
+}
+
 function duration(r: RunView): string {
   if (!r.finishedAt) return "";
   const s = Math.round((Date.parse(r.finishedAt) - Date.parse(r.startedAt)) / 1000);
@@ -127,7 +132,14 @@ export function RunsPage({ projectId: fixedProjectId }: { projectId?: number } =
                       </td>
                       <td className="tnum px-3 py-2.5 text-right align-top">{r.fetched}</td>
                       <td className="tnum px-3 py-2.5 text-right align-top">{r.inserted}</td>
-                      <td className="tnum px-3 py-2.5 text-right align-top">{r.matched}</td>
+                      <td className="tnum px-3 py-2.5 text-right align-top">
+                        {r.matched}
+                        {blockedOf(r) > 0 && (
+                          <div className="text-[12px] whitespace-nowrap text-ink-3" title="被作者 / 域名黑名单拦下的条数">
+                            屏蔽 {blockedOf(r)}
+                          </div>
+                        )}
+                      </td>
                       <td className="tnum px-3 py-2.5 text-right align-top whitespace-nowrap text-ink-2">{duration(r)}</td>
                       <td className="px-3 py-2.5 align-top text-[13px] whitespace-nowrap">
                         {r.hasResults && (
@@ -155,6 +167,7 @@ export function RunsPage({ projectId: fixedProjectId }: { projectId?: number } =
                                 <th className="py-1 pr-3 text-right font-normal">抓到</th>
                                 <th className="py-1 pr-3 text-right font-normal">新增</th>
                                 <th className="py-1 pr-3 text-right font-normal">命中</th>
+                                <th className="py-1 pr-3 text-right font-normal" title="被作者 / 域名黑名单拦下的条数">屏蔽</th>
                                 <th className="py-1 text-right font-normal">用时</th>
                               </tr>
                             </thead>
@@ -170,6 +183,7 @@ export function RunsPage({ projectId: fixedProjectId }: { projectId?: number } =
                                   <td className="py-1 pr-3 text-right">{t.fetched}</td>
                                   <td className="py-1 pr-3 text-right">{t.inserted}</td>
                                   <td className="py-1 pr-3 text-right">{t.matched}</td>
+                                  <td className="py-1 pr-3 text-right">{t.blocked ?? "–"}</td>
                                   <td className="py-1 text-right text-ink-3">{t.ms ? `${(t.ms / 1000).toFixed(1)} 秒` : ""}</td>
                                 </tr>
                               ))}

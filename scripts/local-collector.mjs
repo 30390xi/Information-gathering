@@ -17,7 +17,10 @@
 //   HEADLESS        1 = 不显示浏览器窗口（更容易触发验证，默认 0）
 //   INTERVAL_HOURS  serve 模式的间隔，默认 5
 //   PER_QUERY       每个搜索词最多取多少条，默认 20
+//   DETAIL_PER_QUERY 开启「带回热门评论」时，每个搜索词最多打开几条新内容的详情页，默认 5
 //
+// 排序（最新 / 综合）、只要多少天内发布的、要不要带回热门评论，在舆情系统「信息源 → 抖音 / 小红书」里设置，
+// 随任务下发，不用改这个脚本。
 // 采集方式：打开平台自己的搜索页，读取页面自己加载的搜索结果数据（签名由页面脚本自己计算，不做任何破解），
 // 读不到时退回读取页面上的卡片。每次搜索之间随机等待 10–25 秒，遇到登录失效或验证码就停止该平台本轮的采集。
 // 请遵守各平台的用户协议并保持低频；采集量大或要求稳定时，请改用正规的数据服务接口。
@@ -40,6 +43,7 @@ const CHANNEL = process.env.CHROME_CHANNEL === "bundled" ? undefined : process.e
 const HEADLESS = process.env.HEADLESS === "1";
 const INTERVAL_HOURS = Math.max(Number(process.env.INTERVAL_HOURS || 5), 1);
 const PER_QUERY = Math.min(Math.max(Number(process.env.PER_QUERY || 20), 5), 50);
+const DETAIL_PER_QUERY = Math.min(Math.max(Number(process.env.DETAIL_PER_QUERY || 5), 0), 20);
 const HEARTBEAT_MINUTES = 10;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -142,8 +146,32 @@ async function blockedReason(page, site) {
 }
 
 /* ------------------------------------------------------------------ *
+ * 搜索方式（舆情系统随任务下发；旧版系统没有，按默认）
+ * ------------------------------------------------------------------ */
+
+const DEFAULT_OPTIONS = { sort: "latest", within: 7, comments: 0 };
+
+function taskOptions(task) {
+  const o = task?.options || {};
+  const within = [0, 1, 7, 180].includes(Number(o.within)) ? Number(o.within) : DEFAULT_OPTIONS.within;
+  return { sort: o.sort === "general" ? "general" : "latest", within, comments: Math.min(Math.max(Math.round(Number(o.comments)) || 0, 0), 20) };
+}
+
+/** 平台的时间筛选不一定生效（排序选了综合时也会混进老内容），按发布时间再筛一遍；没有发布时间的保留 */
+function withinWindow(items, within, now = Date.now()) {
+  if (!within) return items;
+  const since = now - within * 86_400_000;
+  return items.filter((it) => !it.publishedAt || Date.parse(it.publishedAt) >= since);
+}
+
+/* ------------------------------------------------------------------ *
  * 抖音
  * ------------------------------------------------------------------ */
+
+/** 搜索页地址：type=video 只看视频；sort_type 2 = 最新发布、0 = 综合；publish_time 1 / 7 / 180 天、0 = 不限 */
+function douyinSearchUrl(query, opts = DEFAULT_OPTIONS) {
+  return `https://www.douyin.com/search/${encodeURIComponent(query)}?type=video&sort_type=${opts.sort === "latest" ? 2 : 0}&publish_time=${opts.within}`;
+}
 
 function mapAweme(a) {
   if (!a || !a.aweme_id) return null;
@@ -175,7 +203,7 @@ function awemesFromJson(json) {
   return out;
 }
 
-async function searchDouyin(page, query) {
+async function searchDouyin(page, query, opts = DEFAULT_OPTIONS) {
   const found = new Map();
   const onResponse = async (res) => {
     const u = res.url();
@@ -188,8 +216,7 @@ async function searchDouyin(page, query) {
   };
   page.on("response", onResponse);
   try {
-    // type=video 只看视频；sort_type=2 最新发布；publish_time=7 一周内
-    await page.goto(`https://www.douyin.com/search/${encodeURIComponent(query)}?type=video&sort_type=2&publish_time=7`, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await page.goto(douyinSearchUrl(query, opts), { waitUntil: "domcontentloaded", timeout: 45_000 });
     await jitter(4000, 6000);
     const blocked = await blockedReason(page, "douyin");
     if (blocked) throw Object.assign(new Error(blocked), { blocked: true });
@@ -236,7 +263,7 @@ function mapNote(n) {
   };
 }
 
-async function searchXhs(page, query) {
+async function searchXhs(page, query, opts = DEFAULT_OPTIONS) {
   const found = new Map();
   const onResponse = async (res) => {
     if (!res.url().includes("/api/sns/web/v1/search/notes")) return;
@@ -258,8 +285,18 @@ async function searchXhs(page, query) {
     const blocked = await blockedReason(page, "xhs");
     if (blocked) throw Object.assign(new Error(blocked), { blocked: true });
     // 切到「最新」排序（找不到就保持默认）
-    await page.locator("text=最新").first().click({ timeout: 2500 }).catch(() => undefined);
-    await jitter(2000, 3500);
+    if (opts.sort === "latest") {
+      await page.locator("text=最新").first().click({ timeout: 2500 }).catch(() => undefined);
+      await jitter(2000, 3500);
+    }
+    // 发布时间：页面上有「筛选」面板时点对应的选项（找不到就跳过，后面按发布时间再筛）
+    const label = { 1: "一天内", 7: "一周内", 180: "半年内" }[opts.within];
+    if (label && (await page.locator("text=筛选").first().click({ timeout: 2500 }).then(() => true, () => false))) {
+      await jitter(800, 1500);
+      await page.locator(`text=${label}`).first().click({ timeout: 2500 }).catch(() => undefined);
+      await jitter(1500, 2500);
+      await page.keyboard.press("Escape").catch(() => undefined);
+    }
     for (let i = 0; i < 3 && found.size < PER_QUERY; i += 1) {
       await page.mouse.wheel(0, 1600 + Math.random() * 500);
       await jitter(1500, 2600);
@@ -286,6 +323,92 @@ async function searchXhs(page, query) {
 }
 
 const SEARCH = { douyin: searchDouyin, xhs: searchXhs };
+
+/* ------------------------------------------------------------------ *
+ * 热门评论：只给新内容打开详情页，读页面自己加载的评论（签名由页面脚本计算，不做任何破解）
+ * ------------------------------------------------------------------ */
+
+function douyinComments(json) {
+  const list = Array.isArray(json?.comments) ? json.comments : [];
+  return list
+    .map((c) => ({ text: String(c?.text || "").trim(), likes: Number(c?.digg_count) || 0, author: c?.user?.nickname || null, ip: c?.ip_label || null }))
+    .filter((c) => c.text);
+}
+
+function xhsComments(json) {
+  const list = Array.isArray(json?.data?.comments) ? json.data.comments : [];
+  return list
+    .map((c) => ({ text: String(c?.content || "").trim(), likes: parseCount(c?.like_count) ?? 0, author: c?.user_info?.nickname || null, ip: c?.ip_location || null }))
+    .filter((c) => c.text);
+}
+
+const COMMENT_API = { douyin: /\/aweme\/v1\/web\/comment\/list\//, xhs: /\/api\/sns\/web\/v2\/comment\/page/ };
+const PARSE_COMMENTS = { douyin: douyinComments, xhs: xhsComments };
+
+/** 去重后按点赞从高到低取前 limit 条 */
+function topComments(list, limit) {
+  const seen = new Set();
+  return list
+    .filter((c) => !seen.has(c.text) && seen.add(c.text))
+    .sort((a, b) => b.likes - a.likes)
+    .slice(0, limit);
+}
+
+async function fetchComments(page, site, item, limit) {
+  const got = [];
+  const onResponse = async (res) => {
+    if (!COMMENT_API[site].test(res.url())) return;
+    try {
+      got.push(...PARSE_COMMENTS[site](await res.json()));
+    } catch {
+      /* 忽略 */
+    }
+  };
+  page.on("response", onResponse);
+  try {
+    await page.goto(item.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await jitter(4000, 6500);
+    const blocked = await blockedReason(page, site);
+    if (blocked) throw Object.assign(new Error(blocked), { blocked: true });
+    if (!got.length) {
+      // 评论区在下面时滚一下，让页面去加载
+      await page.mouse.wheel(0, 900);
+      await jitter(2500, 4000);
+    }
+  } finally {
+    page.off("response", onResponse);
+  }
+  return topComments(got, limit);
+}
+
+/** 给新内容带上热门评论；返回遇到的拦截原因（遇到就不再打开详情页，已经抓到的照常回传） */
+async function addComments(page, site, items, limit) {
+  const candidates = items.filter((it) => (it.metrics?.comments ?? 1) > 0);
+  if (!candidates.length || !DETAIL_PER_QUERY) return null;
+  let unseen;
+  try {
+    const r = await call("/open/v1/collector/unseen", { method: "POST", body: JSON.stringify({ urls: candidates.map((it) => it.url) }) });
+    unseen = new Set(r?.data?.unseen ?? []);
+  } catch (err) {
+    log(`  查询哪些是新内容失败，这次不带评论：${err.message}`);
+    return null;
+  }
+  const picks = candidates
+    .filter((it) => unseen.has(it.url))
+    .sort((a, b) => (b.metrics?.comments ?? 0) - (a.metrics?.comments ?? 0))
+    .slice(0, DETAIL_PER_QUERY);
+  for (const it of picks) {
+    await jitter(8000, 15000);
+    try {
+      it.comments = await fetchComments(page, site, it, limit);
+      log(`  [${site}]「${it.title.slice(0, 24)}」带回 ${it.comments.length} 条热门评论`);
+    } catch (err) {
+      if (err.blocked) return err.message;
+      log(`  [${site}]「${it.title.slice(0, 24)}」评论没读到：${err.message}`);
+    }
+  }
+  return null;
+}
 const HOME = { douyin: "https://www.douyin.com/", xhs: "https://www.xiaohongshu.com/explore" };
 
 /* ------------------------------------------------------------------ *
@@ -320,7 +443,9 @@ async function runOnce() {
       for (const query of task.queries) {
         if (stopped.has(task.site)) break;
         try {
-          const items = await SEARCH[task.site](page, query);
+          const opts = taskOptions(task);
+          const items = withinWindow(await SEARCH[task.site](page, query, opts), opts.within);
+          const blockedAt = opts.comments > 0 ? await addComments(page, task.site, items, opts.comments) : null;
           siteStatus[task.site] = { ok: true, error: null, at: new Date().toISOString() };
           const r = await push(task, query, items);
           summary.searches += 1;
@@ -328,6 +453,8 @@ async function runOnce() {
           summary.inserted += r?.inserted ?? 0;
           summary.matched += r?.matched ?? 0;
           log(`[${task.site}] ${task.projectName}「${query}」抓到 ${items.length} 条，新增 ${r?.inserted ?? 0}，命中 ${r?.matched ?? 0}`);
+          // 打开详情页时遇到验证或登录失效：搜到的已经回传了，再按拦截处理（本轮停止这个平台）
+          if (blockedAt) throw Object.assign(new Error(blockedAt), { blocked: true });
         } catch (err) {
           summary.failed += 1;
           log(`[${task.site}] ${task.projectName}「${query}」失败：${err.message}`);
@@ -378,4 +505,4 @@ if (isMain) {
   });
 }
 
-export const __test = { mapAweme, awemesFromJson, mapNote, firstSentence };
+export const __test = { mapAweme, awemesFromJson, mapNote, firstSentence, taskOptions, withinWindow, douyinSearchUrl, douyinComments, xhsComments, topComments };

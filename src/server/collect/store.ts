@@ -5,11 +5,12 @@
  * 转载（不同链接、相同标题）不合并，靠标题指纹在列表里折叠显示。
  * 正文和原始数据存在 item_bodies 里（数据多时内容表的扫描快得多），用 getItemWithContent / SELECT_ITEM_WITH_BODY 一起读。
  */
+import { randomUUID } from "node:crypto";
 import { get, nowIso, parseJson, run, tx } from "../db.ts";
 import { cleanText, normalizeUrl, sanitizeImageUrl, urlKey } from "../lib/normalize.ts";
 import { normText } from "../lib/text.ts";
 import { CONTENT_MAX } from "../lib/article.ts";
-import type { Metrics, Platform } from "../../shared/types.ts";
+import type { ItemComment, Metrics, Platform } from "../../shared/types.ts";
 import type { RawItem } from "./types.ts";
 
 export type ItemRow = {
@@ -40,6 +41,43 @@ export function getItemWithContent(id: number): ItemWithContent | undefined {
   return get<ItemWithContent>(`${SELECT_ITEM_WITH_BODY} WHERE i.id = ?`, id);
 }
 
+/** 这些链接里还没入库的（按归一化后的链接比较） */
+export function unseenUrls(urls: string[]): string[] {
+  return urls.filter((u) => !get("SELECT 1 AS x FROM items WHERE url_key = ?", urlKey(u.trim().replace(/#.*$/, ""))));
+}
+
+/** 整理采集器带回的热门评论：去空、限长，最多 20 条，按点赞从高到低 */
+export function cleanComments(input: unknown): ItemComment[] {
+  if (!Array.isArray(input)) return [];
+  const out: ItemComment[] = [];
+  for (const v of input) {
+    if (!v || typeof v !== "object") continue;
+    const o = v as Record<string, unknown>;
+    const text = cleanText(typeof o.text === "string" ? o.text : "", 300);
+    if (!text) continue;
+    const likes = Number(o.likes);
+    out.push({
+      text,
+      likes: Number.isFinite(likes) && likes >= 0 ? Math.round(likes) : null,
+      author: cleanText(typeof o.author === "string" ? o.author : "", 40) || null,
+      ip: cleanText(typeof o.ip === "string" ? o.ip : "", 20) || null,
+    });
+  }
+  return out.sort((a, b) => (b.likes ?? -1) - (a.likes ?? -1)).slice(0, 20);
+}
+
+export function saveItemComments(itemId: number, comments: ItemComment[]): void {
+  run(
+    "INSERT INTO item_bodies (item_id, comments) VALUES (?, ?) ON CONFLICT(item_id) DO UPDATE SET comments = excluded.comments",
+    itemId,
+    JSON.stringify(comments),
+  );
+}
+
+export function getItemComments(itemId: number): ItemComment[] {
+  return parseJson<ItemComment[]>(get<{ comments: string }>("SELECT comments FROM item_bodies WHERE item_id = ?", itemId)?.comments ?? "[]", []);
+}
+
 /** 写正文（不传 raw 时保留原来的原始数据） */
 export function saveItemContent(itemId: number, content: string, raw?: string): void {
   run(
@@ -51,8 +89,42 @@ export function saveItemContent(itemId: number, content: string, raw?: string): 
   );
 }
 
+/**
+ * 没有链接的内容（手动补录时只贴了标题和正文）：链接存空字符串，去重键用随机的 manual:…，每次都是新内容。
+ * 界面上没有链接的不显示「打开原文」。
+ */
+export function insertItemWithoutUrl(raw: Omit<RawItem, "url">, source: { id: string; platform: Platform }): ItemWithContent {
+  const title = cleanText(raw.title, 200);
+  if (!title) throw new Error("请填写标题");
+  const now = nowIso();
+  const content = (raw.content ?? "").trim().slice(0, CONTENT_MAX);
+  const publishedAt = raw.publishedAt && !Number.isNaN(Date.parse(raw.publishedAt)) ? new Date(raw.publishedAt).toISOString() : null;
+  const id = tx(() => {
+    const r = run(
+      `INSERT INTO items (url, url_key, title, summary, content_status, author, site_name, platform, source_id, published_at,
+         first_seen_at, last_seen_at, title_fp, metrics, image_url, run_id)
+       VALUES ('', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', NULL, NULL)`,
+      `manual:${randomUUID()}`, title, cleanText(raw.summary ?? "", 1000), content ? "ok" : "skipped",
+      cleanText(raw.author ?? "", 80) || null, cleanText(raw.siteName ?? "", 60) || null, raw.platform ?? source.platform, source.id,
+      publishedAt, now, now, titleFingerprint(title),
+    );
+    if (content) saveItemContent(r.lastInsertRowid, content, "{}");
+    return r.lastInsertRowid;
+  });
+  return getItemWithContent(id)!;
+}
+
 /** 不需要再抓详情页的平台（内容就在搜索结果里） */
 const NO_FETCH_PLATFORMS = new Set<Platform>(["weibo", "douyin", "xhs", "video"]);
+
+/** 微信公众号文章（mp.weixin.qq.com） */
+export function isWechatArticle(url: string): boolean {
+  try {
+    return new URL(url).hostname.toLowerCase() === "mp.weixin.qq.com";
+  } catch {
+    return false;
+  }
+}
 const MIN_CONTENT = 80;
 
 /** 标题指纹：去掉「_四川在线」「- 网易」这类站名后缀和标点，取前 40 字；太短的标题不参与折叠。 */
@@ -84,7 +156,8 @@ export function upsertItem(raw: RawItem, source: { id: string; platform: Platfor
   const title = cleanText(raw.title, 200);
   if (!title) return null;
   const now = nowIso();
-  const platform = raw.platform ?? source.platform;
+  // 公众号文章不管从哪个源来（RSS、联网搜索、手动补录），都归到「公众号」
+  const platform = raw.platform ?? (isWechatArticle(url) ? "wechat" : source.platform);
   const summary = cleanText(raw.summary ?? "", 1000);
   const content = (raw.content ?? "").trim().slice(0, CONTENT_MAX);
   const metrics = cleanMetrics(raw.metrics);
@@ -109,6 +182,9 @@ export function upsertItem(raw: RawItem, source: { id: string; platform: Platfor
         sanitizeImageUrl(raw.imageUrl), hasMetrics ? 1 : 0, JSON.stringify(metrics), existing.id,
       );
       if (fillContent) saveItemContent(existing.id, content);
+      // 再次采集时带了评论（比如采集器这次打开了详情页）：换成最新的
+      const comments = cleanComments(raw.comments);
+      if (comments.length) saveItemComments(existing.id, comments);
     });
     return { id: existing.id, isNew: false, item: getItemWithContent(existing.id)! };
   }
@@ -126,6 +202,8 @@ export function upsertItem(raw: RawItem, source: { id: string; platform: Platfor
     );
     const body = contentStatus === "ok" ? content : "";
     if (body || rawJson !== "{}") saveItemContent(r.lastInsertRowid, body, rawJson);
+    const comments = cleanComments(raw.comments);
+    if (comments.length) saveItemComments(r.lastInsertRowid, comments);
     return r.lastInsertRowid;
   });
   return { id, isNew: true, item: getItemWithContent(id)! };
@@ -136,7 +214,7 @@ export function queueContentFetch(item: ItemRow): void {
   if (item.content_status === "none") run("UPDATE items SET content_status = 'pending' WHERE id = ? AND content_status = 'none'", item.id);
 }
 
-export type MentionInfo = { via: "search" | "feed" | "ingest" | "rematch"; query: string | null; terms: string[]; runId?: number | null };
+export type MentionInfo = { via: "search" | "feed" | "ingest" | "rematch" | "manual"; query: string | null; terms: string[]; runId?: number | null };
 
 /**
  * 写入项目命中；已存在返回 null。AI 关闭的项目直接标记为 skipped。

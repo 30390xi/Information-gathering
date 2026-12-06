@@ -34,6 +34,8 @@ import {
   validateProjectInput,
 } from "../collect/projects.ts";
 import { createSource, deleteSource, getSource, listSources, sourceMode, toSourceView, updateSource, validateSourceInput, collectorLastSeen, collectorStatus } from "../collect/sources.ts";
+import { createManualMention, previewManual } from "../collect/manual.ts";
+import { addToBlocklist, cleanBlocklist, findBlockedMentions, getGlobalBlocklist, purgeBlockedMentions, setGlobalBlocklist } from "../collect/blocklist.ts";
 import { previewRule, rematchProject, runFeed, runProject } from "../collect/runner.ts";
 import { executeSearch, http as baseHttp, throttled } from "../collect/search/index.ts";
 import { fetchFeed, type ListConfig } from "../collect/fetchers.ts";
@@ -42,6 +44,7 @@ import { runningProjects, isSchedulerOn } from "../collect/state.ts";
 import { hostKeyOf } from "../lib/pool.ts";
 import {
   exportMentionsCsv,
+  getMention,
   getMentionDetail,
   listMentions,
   listRuns,
@@ -282,6 +285,25 @@ export function registerAdminRoutes(app: Hono): void {
     }
   });
 
+  /* ---------- 手动补录 ---------- */
+  /** 粘贴链接后先抓一下标题、正文给人确认 */
+  app.post("/api/manual/preview", async (c) => {
+    try {
+      return c.json(await previewManual((await body(c)).url));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.post("/api/mentions/manual", async (c) => {
+    try {
+      const r = createManualMention(await body(c));
+      return c.json({ ...r, mention: getMention(r.mentionId) });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
   /* ---------- 舆情条目 ---------- */
   app.get("/api/mentions", (c) => {
     const filter = parseFilter((k) => c.req.query(k));
@@ -412,7 +434,7 @@ export function registerAdminRoutes(app: Hono): void {
   });
 
   /* ---------- 设置 ---------- */
-  app.get("/api/settings", (c) => c.json({ ai: aiSettingsView(), collect: getCollectSettings(), cookies: cookieStatus(), presets: AI_PRESETS }));
+  app.get("/api/settings", (c) => c.json({ ai: aiSettingsView(), collect: getCollectSettings(), blocklist: getGlobalBlocklist(), cookies: cookieStatus(), presets: AI_PRESETS }));
 
   app.put("/api/settings/ai", async (c) => {
     try {
@@ -450,6 +472,59 @@ export function registerAdminRoutes(app: Hono): void {
         ...(b.retentionDays !== undefined ? { retentionDays: Number(b.retentionDays) } : {}),
       }),
     );
+  });
+
+  /* ---------- 作者 / 域名黑名单 ---------- */
+  app.put("/api/settings/blocklist", async (c) => {
+    try {
+      return c.json(setGlobalBlocklist(await body(c)));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** 已收录的舆情里来自这些作者 / 网站的（projectId 为空时看全部项目） */
+  app.post("/api/blocklist/matches", async (c) => {
+    try {
+      const b = await body(c);
+      return c.json(findBlockedMentions(cleanBlocklist(b), Number(b.projectId) || null));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** 把已收录的这些舆情移到回收站 */
+  app.post("/api/blocklist/purge", async (c) => {
+    try {
+      const b = await body(c);
+      return c.json({ changed: purgeBlockedMentions(cleanBlocklist(b), Number(b.projectId) || null) });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** 从舆情详情里屏蔽某个作者或网站：scope = global（全局）或 project；purge 时把已收录的也移到回收站 */
+  app.post("/api/blocklist/add", async (c) => {
+    try {
+      const b = await body(c);
+      const entry = { author: typeof b.author === "string" ? b.author : null, domain: typeof b.domain === "string" ? b.domain : null };
+      if (!entry.author && !entry.domain) return fail(c, "请指定要屏蔽的作者或网站");
+      const one = cleanBlocklist({ authors: entry.author ? [entry.author] : [], domains: entry.domain ? [entry.domain] : [] });
+      let projectId: number | null = null;
+      if (b.scope === "project") {
+        const prev = getProject(Number(b.projectId));
+        if (!prev) return fail(c, "项目不存在", 404);
+        const next = addToBlocklist({ authors: prev.blockedAuthors, domains: prev.blockedDomains }, entry);
+        updateProject(prev.id, validateProjectInput({ ...prev, blockedAuthors: next.authors, blockedDomains: next.domains }, prev));
+        projectId = prev.id;
+      } else {
+        setGlobalBlocklist(addToBlocklist(getGlobalBlocklist(), entry));
+      }
+      const purged = b.purge ? purgeBlockedMentions(one, projectId) : 0;
+      return c.json({ ok: true, purged });
+    } catch (err) {
+      return fail(c, err);
+    }
   });
 
   app.post("/api/settings/cookies/test", async (c) => {

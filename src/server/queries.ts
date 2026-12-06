@@ -3,7 +3,9 @@
  */
 import { all, get, nowIso, parseJson, run, type Param } from "./db.ts";
 import { aiReady, cookieStatus, getAiSettings } from "./settings.ts";
-import { LABEL_SQL, dailyBuckets, listProjects, toProjectViews } from "./collect/projects.ts";
+import { LABEL_SQL, dailyBuckets, getProject, listProjects, toProjectViews } from "./collect/projects.ts";
+import { compileTerm, findHits, type CompiledTerm, type HitKind } from "./lib/text.ts";
+import { getItemComments } from "./collect/store.ts";
 import { collectorLastSeen, listSources, sourceAvailability } from "./collect/sources.ts";
 import { isSchedulerOn } from "./collect/state.ts";
 import { openAlerts } from "./alerts/engine.ts";
@@ -97,7 +99,7 @@ function toMentionView(r: MentionRow, dupCount = 0): MentionView {
     projectName: r.project_name,
     matchedAt: r.matched_at,
     updatedAt: r.updated_at,
-    via: (["search", "feed", "ingest", "rematch"].includes(r.via) ? r.via : "search") as MentionView["via"],
+    via: (["search", "feed", "ingest", "rematch", "manual"].includes(r.via) ? r.via : "search") as MentionView["via"],
     query: r.query,
     terms: parseJson<string[]>(r.terms, []),
     state: r.state === "read" ? "read" : "new",
@@ -282,7 +284,33 @@ export function getMentionDetail(id: number): MentionDetail | null {
   const view = getMention(id);
   if (!view) return null;
   const content = get<{ content: string }>("SELECT content FROM item_bodies WHERE item_id = ?", view.item.id)?.content ?? "";
-  return { ...view, content };
+  const terms = highlightTerms(view);
+  return {
+    ...view,
+    content,
+    comments: getItemComments(view.item.id),
+    highlights: { title: findHits(view.item.title, terms, 50), summary: findHits(view.item.summary, terms, 100), content: findHits(content, terms, 500) },
+  };
+}
+
+/**
+ * 详情里要高亮的词：项目现在的主体词、限定词，加上入库时命中的词（关键词改过也能看出当初为什么收录）。
+ * 「九寨沟+门票」拆成两个词分别高亮；按搜索词收录（信任模式）的，搜索词按空格拆开。
+ */
+function highlightTerms(view: MentionView): { term: CompiledTerm; kind: HitKind }[] {
+  const p = getProject(view.projectId);
+  const out = new Map<string, { term: CompiledTerm; kind: HitKind }>();
+  const add = (raw: string, kind: HitKind, splitSpaces = false) => {
+    for (const part of raw.split(splitSpaces ? /\s*[+＋]\s*|\s+/ : /\s*[+＋]\s*/)) {
+      const t = compileTerm(part);
+      if (t && !out.has(t.norm)) out.set(t.norm, { term: t, kind });
+    }
+  };
+  for (const k of p?.keywords ?? []) add(k, "keyword");
+  const trusted = view.terms.length === 1 && view.terms[0] === view.query;
+  for (const k of view.terms) add(k, "keyword", trusted);
+  for (const k of p?.mustWords ?? []) add(k, "must");
+  return [...out.values()];
 }
 
 /** 同一篇报道的其它转载（同项目、同标题指纹） */

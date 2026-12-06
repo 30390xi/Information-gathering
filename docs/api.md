@@ -301,7 +301,8 @@ function verify(rawBody, header, secret) {
       "siteName": "某论坛",
       "publishedAt": "2026-12-03T10:00:00+08:00",
       "platform": "forum",
-      "metrics": { "likes": 120, "comments": 8 }
+      "metrics": { "likes": 120, "comments": 8 },
+      "comments": [{ "text": "排队排了三个小时", "likes": 2300, "author": "游客A", "ip": "四川" }]
     }
   ]
 }
@@ -310,20 +311,36 @@ function verify(rawBody, header, secret) {
 - `source`：信息源 id，默认 `push`（内置的「接口推送」源）；也可以是 `douyin`、`xhs` 或自己建的信息源。
 - `projectId`：可选。指定时对这个项目按「信任模式」收录（标题里没写出主体词也收，交给 AI 判断相关性），其它项目照常按关键词匹配。
 - `items`：单次最多 200 条；`url` 和 `title` 必填，`publishedAt` 可以是 ISO 时间或 Unix 时间戳。
+- `platform`：`news`、`weibo`、`wechat`（公众号）、`douyin`、`xhs`、`video`、`web`、`forum`、`other`；不填时用信息源的平台，`mp.weixin.qq.com` 的文章自动归到 `wechat`。
+- `comments`：可选，热门评论（最多 20 条，每条 300 字以内），AI 研判时会参考。再次推送同一条并带了评论时换成新的。
 
 返回：
 
 ```json
-{ "data": { "accepted": 1, "rejected": 0, "inserted": 1, "matched": 1 } }
+{ "data": { "accepted": 1, "rejected": 0, "inserted": 1, "matched": 1, "blocked": 0 } }
 ```
+
+`blocked` 是被作者 / 域名黑名单拦下的条数：命中全局黑名单的直接丢弃（不入库），命中项目黑名单的不收进那个项目。
 
 ### `GET /open/v1/collector/tasks`（需要 `ingest` 权限）
 
-本机采集器用：列出每个启用的项目在抖音、小红书上要搜的词。
+本机采集器用：列出每个启用的项目在抖音、小红书上要搜的词，以及后台设置的搜索方式。
 
 ```json
-{ "data": [{ "site": "douyin", "sourceId": "douyin", "projectId": 1, "projectName": "九寨沟", "queries": ["九寨沟", "九寨沟 门票"] }] }
+{ "data": [{ "site": "douyin", "sourceId": "douyin", "projectId": 1, "projectName": "九寨沟", "queries": ["九寨沟", "九寨沟 门票"], "options": { "sort": "latest", "within": 7, "comments": 0 } }] }
 ```
+
+- `options.sort`：`latest` 最新发布、`general` 综合；`options.within`：只要多少天内发布的（`1`、`7`、`180`，`0` 不限）；`options.comments`：每条新内容带回几条热门评论（`0` 不抓）。
+
+### `POST /open/v1/collector/unseen`（需要 `ingest` 权限）
+
+本机采集器用：这些链接里哪些还没入库（只给新内容打开详情页抓评论）。
+
+```json
+{ "urls": ["https://www.douyin.com/video/1", "https://www.douyin.com/video/2"] }
+```
+
+返回 `{ "data": { "unseen": ["https://www.douyin.com/video/2"] } }`，单次最多 200 个链接。
 
 ### `POST /open/v1/collector/heartbeat`（需要 `ingest` 权限）
 

@@ -14,6 +14,7 @@ import type { Context, Hono } from "hono";
 import { apiLimiter, authenticateApiKey, principalCanSee, type ApiPrincipal, type ApiScope } from "../auth.ts";
 import { getProject, listProjects, toProjectViews } from "../collect/projects.ts";
 import { collectorTasks, ingestItems } from "../collect/runner.ts";
+import { cleanComments, unseenUrls } from "../collect/store.ts";
 import { collectorStatus, markCollectorSeen, recordCollectorHeartbeat } from "../collect/sources.ts";
 import { getMentionDetail, listMentions, projectStats } from "../queries.ts";
 import { parseFilter } from "./admin.ts";
@@ -114,6 +115,7 @@ function toRawItem(v: unknown): RawItem | null {
     imageUrl: s("imageUrl", 600),
     platform: isPlatform(o.platform) ? o.platform : undefined,
     metrics,
+    comments: cleanComments(o.comments),
     raw: o.raw && typeof o.raw === "object" ? o.raw : undefined,
   };
 }
@@ -289,7 +291,7 @@ export function registerOpenRoutes(app: Hono): void {
         query: typeof b.query === "string" ? b.query.slice(0, 60) : null,
         items,
       });
-      return c.json({ data: { accepted: items.length, rejected: b.items.length - items.length, inserted: r.inserted, matched: r.matched } });
+      return c.json({ data: { accepted: items.length, rejected: b.items.length - items.length, inserted: r.inserted, matched: r.matched, blocked: r.blocked } });
     } catch (e) {
       return err(c, 400, "bad_request", e instanceof Error ? e.message : String(e));
     }
@@ -303,6 +305,15 @@ export function registerOpenRoutes(app: Hono): void {
     recordCollectorHeartbeat(b ?? {});
     const s = collectorStatus();
     return c.json({ data: { ok: true, serverTime: new Date().toISOString(), heartbeatAt: s.heartbeatAt } });
+  });
+
+  /** 本机采集器：这些链接里哪些还没入库（只给新内容打开详情页抓评论，省时间也少触发验证） */
+  app.post("/open/v1/collector/unseen", async (c) => {
+    const denied = requireScope(c, "ingest");
+    if (denied) return denied;
+    const b = (await c.req.json().catch(() => null)) as { urls?: unknown } | null;
+    const urls = Array.isArray(b?.urls) ? b.urls.filter((u): u is string => typeof u === "string" && /^https?:\/\//i.test(u)).slice(0, 200) : [];
+    return c.json({ data: { unseen: unseenUrls(urls) } });
   });
 
   app.get("/open/v1/collector/tasks", (c) => {

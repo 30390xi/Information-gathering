@@ -295,6 +295,11 @@ const MIGRATIONS: string[] = [
   DROP INDEX IF EXISTS idx_mentions_item;
   CREATE INDEX idx_mentions_item ON mentions(item_id, deleted_at);
   `,
+  /* v7：项目级的作者 / 域名黑名单（全局黑名单存在 settings 里）；视频、笔记的热门评论（本机采集器带回，给 AI 研判用） */ `
+  ALTER TABLE projects ADD COLUMN blocked_authors TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE projects ADD COLUMN blocked_domains TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE item_bodies ADD COLUMN comments TEXT NOT NULL DEFAULT '[]';
+  `,
 ];
 
 export function dbPath(): string {

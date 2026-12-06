@@ -89,7 +89,7 @@ test("开放接口：密钥鉴权、权限、项目范围、推送与增量同�
       ],
     },
   });
-  assert.deepEqual(pushed.json.data, { accepted: 2, rejected: 1, inserted: 2, matched: 2 });
+  assert.deepEqual(pushed.json.data, { accepted: 2, rejected: 1, inserted: 2, matched: 2, blocked: 0 });
 
   const list = await call("GET", "/open/v1/mentions", { headers: readKey });
   const rows = list.json.data as { id: number; title: string; platform: string; metrics: { likes: number }; updatedAt: string; sentiment: string | null }[];

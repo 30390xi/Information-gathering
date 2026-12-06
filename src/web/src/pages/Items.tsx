@@ -11,7 +11,7 @@ import { useApi } from "../lib/hooks.ts";
 import { fmtTime } from "../lib/format.ts";
 import { replaceQuery, useQueryNavigation } from "../lib/router.ts";
 import { Checkbox, FormItem, LinkButton, Pagination, SearchForm, TD, TH, Toolbar, useSelection } from "../components/AdminTable.tsx";
-import { Button, Dialog, Drawer, Empty, ErrorNote, ScoreTile, Spinner, cx, toneOf, useToast } from "../ui.tsx";
+import { Button, Dialog, Drawer, Empty, ErrorNote, OriginLink, ScoreTile, Spinner, cx, toneOf, useToast } from "../ui.tsx";
 import { useProjects } from "../App.tsx";
 
 type Filters = { q: string; source: string; platform: string; matched: string; projectId: string; contentStatus: string; days: string; runId: string };
@@ -204,9 +204,9 @@ export function ItemsLibrary({ query }: { query: URLSearchParams }) {
                         <Checkbox label={`选中「${it.title}」`} checked={checked} onChange={(v) => sel.toggle(it.id, v)} />
                       </td>
                       <td className={cx(TD, "max-w-[36em]")}>
-                        <a href={it.url} target="_blank" rel="noreferrer noopener" className="line-clamp-2 text-ink no-underline hover:underline">
+                        <OriginLink url={it.url} className="line-clamp-2 text-ink no-underline hover:underline">
                           {it.title}
-                        </a>
+                        </OriginLink>
                         {it.summary && <p className="mt-0.5 line-clamp-1 text-[13px] text-ink-3">{it.summary}</p>}
                       </td>
                       <td className={cx(TD, "text-[13px]")}>
@@ -302,7 +302,7 @@ function ItemDrawer({ id, onClose }: { id: number | null; onClose: () => void })
       onClose={onClose}
       title={data ? <h2 className="text-[18px] leading-snug font-semibold">{data.title}</h2> : <span className="text-ink-3">内容详情</span>}
       footer={
-        data && (
+        data?.url && (
           <a href={data.url} target="_blank" rel="noreferrer noopener" className="inline-flex h-9 items-center gap-1.5 rounded-md bg-btn px-3.5 text-sm font-medium text-btn-ink no-underline hover:bg-btn-2">
             <ExternalLink className="size-4" aria-hidden />
             打开原文
@@ -337,9 +337,13 @@ function ItemDrawer({ id, onClose }: { id: number | null; onClose: () => void })
             )}
             <dt className="text-ink-3">原文链接</dt>
             <dd className="min-w-0">
-              <a href={data.url} target="_blank" rel="noreferrer noopener" className="break-all text-ink-2 underline-offset-2 hover:underline">
-                {data.url}
-              </a>
+              {data.url ? (
+                <a href={data.url} target="_blank" rel="noreferrer noopener" className="break-all text-ink-2 underline-offset-2 hover:underline">
+                  {data.url}
+                </a>
+              ) : (
+                <span className="text-ink-3">没有链接（手动补录）</span>
+              )}
             </dd>
           </dl>
           <section aria-labelledby="item-mentions">

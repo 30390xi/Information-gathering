@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { CircleAlert, CircleCheck, CirclePause, Info, LoaderCircle, TriangleAlert, X } from "lucide-react";
 import type { MentionView, ProjectView, Risk } from "../../shared/types.ts";
 import { SENTIMENT_TEXT } from "../../shared/types.ts";
@@ -177,6 +177,16 @@ export function TagInput({ value, onChange, placeholder, label, max = 50 }: { va
  * 面板、空状态、加载
  * ------------------------------------------------------------------ */
 
+/** 原文链接：手动补录时只贴了标题和正文的内容没有链接，只显示文字 */
+export function OriginLink({ url, className, children, onClick, title }: { url: string; className?: string; children: ReactNode; onClick?: () => void; title?: string }) {
+  if (!url) return <span className={className} title={title}>{children}</span>;
+  return (
+    <a href={url} target="_blank" rel="noreferrer noopener" className={className} onClick={onClick} title={title}>
+      {children}
+    </a>
+  );
+}
+
 export function Panel({ title, actions, children, className, bodyClass }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; bodyClass?: string }) {
   return (
     <section className={cx("rounded-lg border border-line bg-panel", className)}>
@@ -274,7 +284,22 @@ export function Dialog({ open, onClose, title, children, footer, width = 520 }: 
   );
 }
 
-export function Drawer({ open, onClose, title, children, footer }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode }) {
+export function Drawer({
+  open,
+  onClose,
+  title,
+  children,
+  footer,
+  bodyRef,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+  /** 内容滚动区（切换条目时滚回顶部、定位到某一处） */
+  bodyRef?: Ref<HTMLDivElement>;
+}) {
   const ref = useDialog(open, onClose);
   return (
     <dialog
@@ -290,7 +315,9 @@ export function Drawer({ open, onClose, title, children, footer }: { open: boole
               <X className="size-5" aria-hidden />
             </button>
           </header>
-          <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          <div ref={bodyRef} className="flex-1 overflow-y-auto px-5 py-4">
+            {children}
+          </div>
           {footer && <footer className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3">{footer}</footer>}
         </div>
       )}

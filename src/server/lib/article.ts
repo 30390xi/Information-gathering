@@ -208,6 +208,21 @@ function dateNearContent(root: HTMLElement): string | null {
   return null;
 }
 
+/**
+ * 微信公众号文章：公众号名称和发布时间写在页面脚本的变量里（页面上的 #publish_time 要等脚本填），
+ * og:site_name 只是笼统的「微信公众平台」。
+ */
+function wechatMeta(html: string, root: HTMLElement): { siteName: string | null; publishedAt: string | null } | null {
+  if (!/id=["']js_content["']/.test(html)) return null;
+  const nick =
+    html.match(/var\s+nickname\s*=\s*(?:htmlDecode\()?\s*["']([^"'\n]{1,60})["']/)?.[1] ??
+    root.querySelector("#js_name")?.text ??
+    root.querySelector(".profile_nickname")?.text ??
+    "";
+  const ts = html.match(/var\s+ct\s*=\s*["']?(\d{10})["']?/)?.[1] ?? html.match(/create_time["']?\s*[:=]\s*["']?(\d{10})/)?.[1];
+  return { siteName: cleanText(nick, 60) || null, publishedAt: ts ? new Date(Number(ts) * 1000).toISOString() : null };
+}
+
 export function extractArticle(html: string): Article {
   const root = parse(html, { comment: false, blockTextElements: { script: false, style: false, noscript: false, pre: true } });
   const title =
@@ -215,9 +230,11 @@ export function extractArticle(html: string): Article {
     cleanText(root.querySelector("title")?.text ?? "", 200) ||
     cleanText(root.querySelector("h1")?.text ?? "", 200);
   const description = cleanText(meta(root, ["og:description", "description", "twitter:description"]), 400);
-  const siteName = meta(root, ["og:site_name", "application-name", "SiteName", "sitename"]) || null;
+  const wx = wechatMeta(html, root);
+  const siteName = wx?.siteName || meta(root, ["og:site_name", "application-name", "SiteName", "sitename"]) || null;
   const author = meta(root, ["author", "article:author", "Author"]) || null;
   const publishedAt =
+    wx?.publishedAt ??
     parseMetaDate(meta(root, ["article:published_time", "og:release_date", "publishdate", "PubDate", "pubdate", "publish_date", "publishtime", "datePublished", "weibo:article:create_at"])) ??
     dateNearContent(root);
 

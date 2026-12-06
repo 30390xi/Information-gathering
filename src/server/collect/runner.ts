@@ -14,15 +14,16 @@ import { urlKey } from "../lib/normalize.ts";
 import { backoffDelayMs } from "../lib/pool.ts";
 import { compileRule, DocTexts, matchRule } from "./matcher.ts";
 import { effectiveQueries, getProject, listProjects, ruleFor, type ProjectRow } from "./projects.ts";
-import { effectiveSources, getSource, listSources, markCollectorSeen, recordSourceResult, sourceApplies, sourceAvailability, sourceMode, type SourceRow } from "./sources.ts";
+import { cleanCollectorOptions, effectiveSources, getSource, isCollectorSource, listSources, markCollectorSeen, recordSourceResult, sourceApplies, sourceAvailability, sourceMode, type SourceRow } from "./sources.ts";
 import { executeSearch, http as baseHttp, throttled } from "./search/index.ts";
 import { hostKeyOf } from "../lib/pool.ts";
 import { fetchFeed, type ListConfig } from "./fetchers.ts";
 import { fetchArticle } from "./content.ts";
-import { createMention, getItemWithContent, queueContentFetch, SELECT_ITEM_WITH_BODY, upsertItem, type ItemWithContent, type MentionInfo } from "./store.ts";
+import { createMention, getItemWithContent, queueContentFetch, SELECT_ITEM_WITH_BODY, upsertItem, type ItemRow, type ItemWithContent, type MentionInfo } from "./store.ts";
+import { blockedBy, compileBlocklist, getGlobalBlocklist, isEmptyBlocklist, type CompiledBlocklist } from "./blocklist.ts";
 import { runningFeeds, runningProjects } from "./state.ts";
 import type { RawItem } from "./types.ts";
-import type { ProjectInput, RunTask } from "../../shared/types.ts";
+import type { CollectorOptions, ProjectInput, RunTask } from "../../shared/types.ts";
 
 type Hooks = { afterRun: () => void };
 let hooks: Hooks = { afterRun: () => undefined };
@@ -60,7 +61,8 @@ function finishRun(id: number, r: { status: string; fetched: number; inserted: n
 
 /** runId：这批内容属于哪一轮采集（规则补录、正文补抓后的重新匹配没有 runId） */
 export type ProcessContext = { via: MentionInfo["via"]; query: string | null; originProjectId: number | null; runId?: number | null };
-export type ProcessResult = { inserted: number; matched: number };
+/** blocked：被作者 / 域名黑名单拦下的条数（全局黑名单整条丢弃；项目黑名单只算本来会收进该项目的） */
+export type ProcessResult = { inserted: number; matched: number; blocked: number };
 
 /** 用到这个源的项目；发起本次采集的项目即使已停用也算（停用只是不再自动采集，手动采集仍要收录）。 */
 function projectsFor(source: SourceRow, projects: ProjectRow[], originProjectId: number | null = null): ProjectRow[] {
@@ -73,25 +75,48 @@ function mentionCount(itemId: number): number {
 
 export function processItems(items: RawItem[], source: SourceRow, ctx: ProcessContext): ProcessResult {
   const projects = projectsFor(source, listProjects(), ctx.originProjectId);
+  const globalBlock = compileBlocklist(getGlobalBlocklist());
+  const projectBlock = new Map(projects.map((p) => [p.id, compileBlocklist({ authors: p.blockedAuthors, domains: p.blockedDomains })]));
   let inserted = 0;
   let matched = 0;
+  let blocked = 0;
   tx(() => {
     for (const raw of items) {
+      // 全局黑名单：直接丢弃，不入库、不匹配、不送 AI
+      if (raw.url && blockedBy(globalBlock, { author: raw.author, siteName: raw.siteName, url: raw.url })) {
+        blocked += 1;
+        continue;
+      }
       const up = upsertItem(raw, source, ctx.runId ?? null);
       if (!up) continue;
       if (up.isNew) inserted += 1;
       const texts = new DocTexts({ title: up.item.title, summary: up.item.summary, content: up.item.content });
+      let blockedHere = false;
       for (const p of projects) {
         const trusted = ctx.originProjectId === p.id ? ctx.query : null;
         const res = matchRule(ruleFor(p), texts, trusted);
         if (!res) continue;
+        if (itemBlocked(projectBlock.get(p.id)!, up.item)) {
+          blockedHere = true;
+          continue;
+        }
         const id = createMention(p, up.item, { via: ctx.via, query: ctx.originProjectId === p.id ? ctx.query : null, terms: res.terms, runId: ctx.runId ?? null });
         if (id) matched += 1;
       }
+      if (blockedHere) blocked += 1;
       if (source.fetchContent && mentionCount(up.id) > 0) queueContentFetch(up.item);
     }
   });
-  return { inserted, matched };
+  return { inserted, matched, blocked };
+}
+
+function itemBlocked(list: CompiledBlocklist, item: ItemRow): boolean {
+  return !isEmptyBlocklist(list) && blockedBy(list, { author: item.author, siteName: item.site_name, url: item.url }) !== null;
+}
+
+/** 某个项目实际生效的黑名单：全局 + 项目自己的 */
+function blocklistFor(p: Pick<ProjectRow, "blockedAuthors" | "blockedDomains">, global = getGlobalBlocklist()): CompiledBlocklist {
+  return compileBlocklist({ authors: [...global.authors, ...p.blockedAuthors], domains: [...global.domains, ...p.blockedDomains] });
 }
 
 /** 正文抓到后，用完整内容对其它项目再做一次严格匹配。 */
@@ -101,10 +126,11 @@ export function rematchItem(itemId: number): number {
   const source = getSource(item.source_id);
   if (!source) return 0;
   const texts = new DocTexts({ title: item.title, summary: item.summary, content: item.content });
+  const global = getGlobalBlocklist();
   let n = 0;
   for (const p of projectsFor(source, listProjects())) {
     const res = matchRule(ruleFor(p), texts);
-    if (res && createMention(p, item, { via: "rematch", query: null, terms: res.terms })) n += 1;
+    if (res && !itemBlocked(blocklistFor(p, global), item) && createMention(p, item, { via: "rematch", query: null, terms: res.terms })) n += 1;
   }
   return n;
 }
@@ -118,13 +144,14 @@ export function rematchProject(projectId: number, days = 30): number {
   const since = new Date(Date.now() - days * 86_400_000).toISOString();
   const sources = new Map(listSources().map((s) => [s.id, s]));
   const rule = ruleFor(p);
+  const block = blocklistFor(p);
   let n = 0;
   tx(() => {
     for (const item of all<ItemWithContent>(`${SELECT_ITEM_WITH_BODY} WHERE i.first_seen_at >= ? ORDER BY i.id DESC LIMIT ?`, since, SCAN_LIMIT)) {
       const s = sources.get(item.source_id);
       if (!s || !sourceApplies(s, p)) continue;
       const res = matchRule(rule, { title: item.title, summary: item.summary, content: item.content });
-      if (res && createMention(p, item, { via: "rematch", query: null, terms: res.terms })) n += 1;
+      if (res && !itemBlocked(block, item) && createMention(p, item, { via: "rematch", query: null, terms: res.terms })) n += 1;
     }
   });
   if (n) hooks.afterRun();
@@ -134,22 +161,32 @@ export function rematchProject(projectId: number, days = 30): number {
 export type PreviewSample = { title: string; url: string; siteName: string | null; platform: string; publishedAt: string | null; terms: string[] };
 
 /** 规则预览：不写库，只看最近 N 天已入库内容里会命中哪些。 */
-export function previewRule(input: Pick<ProjectInput, "keywords" | "mustWords" | "excludeWords">, days = 30): { scanned: number; matched: number; samples: PreviewSample[] } {
+/** 规则预览：用正在编辑的规则（和黑名单）在最近 N 天的内容上试一遍；blocked = 规则能命中、但被黑名单拦下的条数 */
+export function previewRule(
+  input: Pick<ProjectInput, "keywords" | "mustWords" | "excludeWords"> & Partial<Pick<ProjectInput, "blockedAuthors" | "blockedDomains">>,
+  days = 30,
+): { scanned: number; matched: number; blocked: number; samples: PreviewSample[] } {
   const rule = compileRule(input);
+  const block = blocklistFor({ blockedAuthors: input.blockedAuthors ?? [], blockedDomains: input.blockedDomains ?? [] });
   const since = new Date(Date.now() - days * 86_400_000).toISOString();
   // 按入库时间（有索引）取最近的；按发布时间排序要先把整个时间段读出来排序，数据多时慢几倍
   const rows = all<ItemWithContent>(`${SELECT_ITEM_WITH_BODY} WHERE i.first_seen_at >= ? ORDER BY i.first_seen_at DESC LIMIT ?`, since, SCAN_LIMIT);
   const samples: PreviewSample[] = [];
   let matched = 0;
+  let blocked = 0;
   for (const item of rows) {
     const res = matchRule(rule, { title: item.title, summary: item.summary, content: item.content });
     if (!res) continue;
+    if (itemBlocked(block, item)) {
+      blocked += 1;
+      continue;
+    }
     matched += 1;
     if (samples.length < 20) {
       samples.push({ title: item.title, url: item.url, siteName: item.site_name, platform: item.platform, publishedAt: item.published_at, terms: res.terms });
     }
   }
-  return { scanned: rows.length, matched, samples };
+  return { scanned: rows.length, matched, blocked, samples };
 }
 
 /* ------------------------------------------------------------------ *
@@ -195,7 +232,7 @@ export async function runProject(projectId: number, trigger: "schedule" | "manua
           try {
             const items = await executeSearch(source, query, limit, log);
             const r = processItems(items, source, { via: "search", query, originProjectId: project.id, runId });
-            tasks.push({ sourceId: source.id, sourceName: source.name, query, status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, error: null, ms: Date.now() - t0 });
+            tasks.push({ sourceId: source.id, sourceName: source.name, query, status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, blocked: r.blocked, error: null, ms: Date.now() - t0 });
             ok += 1;
             fetched += items.length;
             consecutiveFails = 0;
@@ -265,7 +302,7 @@ export async function runFeed(sourceId: string, trigger: "schedule" | "manual" =
     const items = await fetchFeed(throttled(hostKeyOf(cfg.url, source.id), 3_000, baseHttp()), source.type as "rss" | "html" | "json", cfg, FEED_LIMIT);
     if (source.fetchContent) await fillNewContents(items);
     const r = processItems(items, source, { via: "feed", query: null, originProjectId: null, runId });
-    const task: RunTask = { sourceId, sourceName: source.name, query: null, status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, error: null, ms: Date.now() - t0 };
+    const task: RunTask = { sourceId, sourceName: source.name, query: null, status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, blocked: r.blocked, error: null, ms: Date.now() - t0 };
     finishRun(runId, { status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, error: null, tasks: [task] });
     recordSourceResult(sourceId, "ok", null, items.length);
     run("UPDATE sources SET next_run_at = ? WHERE id = ?", new Date(Date.now() + source.intervalHours * 3_600_000).toISOString(), sourceId);
@@ -294,26 +331,29 @@ export function ingestItems(input: IngestInput): ProcessResult & { runId: number
   const source = getSource(input.sourceId);
   if (!source) throw new Error(`信息源 ${input.sourceId} 不存在`);
   if (!source.enabled) throw new Error(`信息源「${source.name}」已停用`);
-  if (source.type === "local" && source.config.site !== "push") markCollectorSeen();
+  if (isCollectorSource(source)) markCollectorSeen();
   const project = input.projectId ? getProject(input.projectId) : null;
   if (input.projectId && !project) throw new Error(`项目 ${input.projectId} 不存在`);
   const runId = startRun("ingest", { projectId: project?.id ?? null, sourceId: source.id, trigger: "ingest" });
   const r = processItems(input.items, source, { via: "ingest", query: input.query, originProjectId: project?.id ?? null, runId });
-  const task: RunTask = { sourceId: source.id, sourceName: source.name, query: input.query, status: "ok", fetched: input.items.length, inserted: r.inserted, matched: r.matched, error: null, ms: 0 };
+  const task: RunTask = { sourceId: source.id, sourceName: source.name, query: input.query, status: "ok", fetched: input.items.length, inserted: r.inserted, matched: r.matched, blocked: r.blocked, error: null, ms: 0 };
   finishRun(runId, { status: "ok", fetched: input.items.length, inserted: r.inserted, matched: r.matched, error: null, tasks: [task] });
   recordSourceResult(source.id, "ok", null, input.items.length);
   hooks.afterRun();
   return { ...r, runId };
 }
 
-/** 本机采集器要做的任务：每个启用的项目 × 用到的本机源（抖音 / 小红书）。 */
-export function collectorTasks(): { site: string; sourceId: string; projectId: number; projectName: string; queries: string[] }[] {
-  const locals = listSources().filter((s) => s.type === "local" && s.config.site !== "push");
-  const out: { site: string; sourceId: string; projectId: number; projectName: string; queries: string[] }[] = [];
+export type CollectorTask = { site: string; sourceId: string; projectId: number; projectName: string; queries: string[]; options: CollectorOptions };
+
+/** 本机采集器要做的任务：每个启用的项目 × 用到的本机源（抖音 / 小红书），带上这个源设置的搜索方式。 */
+export function collectorTasks(): CollectorTask[] {
+  const locals = listSources().filter(isCollectorSource);
+  const out: CollectorTask[] = [];
   for (const p of listProjects()) {
     if (!p.enabled) continue;
     for (const s of locals) {
-      if (sourceApplies(s, p)) out.push({ site: String(s.config.site), sourceId: s.id, projectId: p.id, projectName: p.name, queries: effectiveQueries(p) });
+      if (!sourceApplies(s, p)) continue;
+      out.push({ site: String(s.config.site), sourceId: s.id, projectId: p.id, projectName: p.name, queries: effectiveQueries(p), options: cleanCollectorOptions(s.config) });
     }
   }
   return out;

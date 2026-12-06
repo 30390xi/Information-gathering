@@ -1,4 +1,4 @@
-import type { Metrics, Platform } from "../../shared/types.ts";
+import type { ItemComment, Metrics, Platform } from "../../shared/types.ts";
 
 /** 各信息源采到的一条原始内容，入库前统一成这个形状。 */
 export type RawItem = {
@@ -15,6 +15,8 @@ export type RawItem = {
   /** 不填时用信息源的平台 */
   platform?: Platform;
   metrics?: Metrics;
+  /** 热门评论（本机采集器打开抖音、小红书详情页读到的） */
+  comments?: ItemComment[];
   raw?: unknown;
 };
 

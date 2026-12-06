@@ -44,6 +44,7 @@ export function platformOfUrl(url: string): Platform {
     return "web";
   }
   if (/(^|\.)weibo\.(com|cn)$/.test(host)) return "weibo";
+  if (host === "mp.weixin.qq.com") return "wechat";
   if (/(^|\.)douyin\.com$/.test(host) || /(^|\.)iesdouyin\.com$/.test(host)) return "douyin";
   if (/(^|\.)xiaohongshu\.com$/.test(host) || /(^|\.)xhslink\.com$/.test(host)) return "xhs";
   if (/(^|\.)(bilibili\.com|b23\.tv|ixigua\.com|kuaishou\.com|youku\.com)$/.test(host)) return "video";

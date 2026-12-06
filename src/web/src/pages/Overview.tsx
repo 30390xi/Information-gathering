@@ -5,7 +5,7 @@ import { useApi } from "../lib/hooks.ts";
 import { daysUntil, fmtAgo, fmtNum, fmtTime, todayLabel } from "../lib/format.ts";
 import { navigate } from "../lib/router.ts";
 import { Waveform } from "../charts.tsx";
-import { Button, ErrorNote, Panel, RiskTag, Spinner, StatusMark, STATUS_META, ToneSwatch, cx, projectStatus, toneOf, ScoreTile, type ProjectStatus } from "../ui.tsx";
+import { Button, ErrorNote, OriginLink, Panel, RiskTag, Spinner, StatusMark, STATUS_META, ToneSwatch, cx, projectStatus, toneOf, ScoreTile, type ProjectStatus } from "../ui.tsx";
 import { GenerateBriefDialog, LatestBriefPanel } from "./Briefs.tsx";
 import { enterDisplayMode } from "./Display.tsx";
 
@@ -94,9 +94,9 @@ export function Overview() {
                   <li key={m.id} className="flex gap-3 px-4 py-3">
                     <ScoreTile tone={toneOf(m)} score={m.effective.score} size="sm" />
                     <div className="min-w-0 flex-1">
-                      <a href={m.item.url} target="_blank" rel="noreferrer noopener" className="line-clamp-2 font-medium text-ink no-underline hover:underline">
+                      <OriginLink url={m.item.url} className="line-clamp-2 font-medium text-ink no-underline hover:underline">
                         {m.item.title}
-                      </a>
+                      </OriginLink>
                       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-ink-3">
                         <a href={`#/p/${m.projectId}?label=negative`} className="text-ink-2 no-underline hover:underline">
                           {m.projectName}

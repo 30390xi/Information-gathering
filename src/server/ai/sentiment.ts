@@ -23,6 +23,7 @@ import {
   sentimentLabel,
   type Publisher,
   type Risk,
+  type ItemComment,
 } from "../../shared/types.ts";
 
 export type Verdict = {
@@ -74,6 +75,8 @@ export function buildSystemPrompt(project: Pick<ProjectRow, "name" | "descriptio
     "5. publisher：发布主体，official（景区或政府官方）/ media（新闻媒体）/ self_media（自媒体、博主）/ user（普通网友、游客）/ marketing（营销号、广告、旅行社引流）/ unknown。",
     "6. summary：不超过 50 字，概括这条内容与本项目相关的要点。",
     "7. reason：不超过 30 字，说明打分理由。",
+    "",
+    "有的视频、笔记附有热门评论（comments，按点赞从高到低）：这类内容的标题常常只是引子（例如「刚从 XX 回来，听我一句劝」），真正的态度和细节在评论里。判断相关性、情感和风险时要结合评论，多条高赞评论集中反映的问题按负面计。",
   ];
   if (examples.length) {
     lines.push("", "【人工校正过的例子】（遇到类似内容请参照这个口径）", ...examples.map((e) => `- ${e}`));
@@ -97,7 +100,32 @@ type PendingRow = {
   site_name: string | null;
   platform: string;
   published_at: string;
+  /** 热门评论（JSON） */
+  comments?: string;
 };
+
+const COMMENTS_LEN = 600;
+
+/** 热门评论压成几行「评论内容（赞 1.2万）」，总长不超过 600 字 */
+function commentLines(raw: string | undefined): string[] {
+  if (!raw || raw === "[]") return [];
+  let list: ItemComment[];
+  try {
+    list = JSON.parse(raw) as ItemComment[];
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  let total = 0;
+  for (const c of list.slice(0, 10)) {
+    const likes = c.likes ? `（赞 ${c.likes >= 10_000 ? `${(c.likes / 10_000).toFixed(1).replace(/\.0$/, "")}万` : c.likes}）` : "";
+    const line = `${c.text.slice(0, 160)}${likes}`;
+    if (total + line.length > COMMENTS_LEN && out.length) break;
+    out.push(line);
+    total += line.length;
+  }
+  return out;
+}
 
 function projectTerms(p: ProjectRow): CompiledTerm[] {
   return p.keywords.flatMap((k) => k.split(/[+＋]/)).map((t) => compileTerm(t)).filter((t): t is CompiledTerm => Boolean(t));
@@ -120,6 +148,7 @@ export function buildUserPayload(rows: PendingRow[], terms: CompiledTerm[]): str
         published: beijingTime(r.published_at),
         title: r.title.slice(0, 160),
         text,
+        ...(commentLines(r.comments).length ? { comments: commentLines(r.comments) } : {}),
       };
     }),
   );
@@ -273,7 +302,8 @@ export async function drainAiQueue(opts: { maxRows?: number } = {}): Promise<num
     lastBlockReason = null;
     const now = Date.now();
     const rows = all<PendingRow>(
-      `SELECT m.id, m.project_id, m.ai_attempts, m.published_at, i.title, i.summary, COALESCE(b.content, '') AS content, i.author, i.site_name, i.platform
+      `SELECT m.id, m.project_id, m.ai_attempts, m.published_at, i.title, i.summary, COALESCE(b.content, '') AS content, i.author, i.site_name, i.platform,
+              COALESCE(b.comments, '[]') AS comments
          FROM mentions m JOIN items i ON i.id = m.item_id LEFT JOIN item_bodies b ON b.item_id = i.id
         WHERE m.ai_status = 'pending' AND m.deleted_at IS NULL AND (m.ai_next_at IS NULL OR m.ai_next_at <= ?)
           AND (i.content_status != 'pending' OR m.matched_at <= ?)
