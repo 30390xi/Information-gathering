@@ -9,7 +9,7 @@ import { aiUsageStats, isPeak, parseUsage, recordAiUsage } from "../src/server/a
 import { drainAiQueue, setAiCallerForTest } from "../src/server/ai/sentiment.ts";
 import { setBriefAiForTest } from "../src/server/brief/compose.ts";
 import { briefQueueIdle, createBrief } from "../src/server/brief/service.ts";
-import { createProject, validateProjectInput } from "../src/server/collect/projects.ts";
+import { beijingDay, createProject, validateProjectInput } from "../src/server/collect/projects.ts";
 import { ingestItems } from "../src/server/collect/runner.ts";
 import { setSearchRunnerForTest } from "../src/server/collect/search/index.ts";
 import { fetchDeepseek, searchDeepseek } from "../src/server/collect/search/deepseek.ts";
@@ -170,9 +170,10 @@ test("联网搜索、正文兜底按次记：有结果才计费，失败记为�
 
 test("简报撰写也记用量；接口：统计与改单价", async () => {
   const p = createProject(validateProjectInput({ name: "九寨沟", keywords: ["九寨沟"] }));
-  ingestItems({ sourceId: "push", projectId: p.id, query: null, items: [{ url: "https://x.example.com/1", title: "九寨沟排队太久", publishedAt: new Date().toISOString() }] });
+  const pub = new Date(Date.now() - 1000);
+  ingestItems({ sourceId: "push", projectId: p.id, query: null, items: [{ url: "https://x.example.com/1", title: "九寨沟排队太久", publishedAt: pub.toISOString() }] });
   setBriefAiForTest(async () => ({ model: "m", usage: { prompt: 2000, completion: 400, cacheHit: 0 }, content: JSON.stringify({ headline: "平稳", events: [], complaints: [], suggestions: [] }) }));
-  createBrief({ scope: "all", projectId: null, period: "daily", trigger: "manual" });
+  createBrief({ scope: "all", projectId: null, period: "daily", endDay: beijingDay(pub), trigger: "manual" }, new Date(pub.getTime() + 1000));
   await briefQueueIdle();
   const brief = rows().find((r) => r.purpose === "brief");
   assert.deepEqual([brief?.calls, brief?.prompt_tokens, brief?.completion_tokens], [1, 2000, 400]);
