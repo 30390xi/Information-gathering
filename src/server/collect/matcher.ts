@@ -61,6 +61,12 @@ export function matchRule(rule: CompiledRule, doc: MatchDoc | DocTexts, trustedQ
   return null;
 }
 
+/** 内容里出现了哪些主体词（不看排除词、限定词）：项目自己的点评页面上的内容直接收录，只用它记下命中词给详情高亮 */
+export function keywordHits(rule: CompiledRule, doc: MatchDoc | DocTexts): string[] {
+  const texts = doc instanceof DocTexts ? doc : new DocTexts(doc);
+  return rule.keywords.filter((e) => texts.matches(e)).map((e) => e.raw);
+}
+
 /** 主体词生成搜索词：「九寨沟+门票」→「九寨沟 门票」。 */
 export function queriesFromKeywords(keywords: string[]): string[] {
   const out: string[] = [];

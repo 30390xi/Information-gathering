@@ -75,11 +75,21 @@ function existingMentions(url: string): ManualExisting[] {
   ).map((r) => ({ mentionId: r.id, projectId: r.project_id, projectName: r.name, deleted: r.deleted_at !== null }));
 }
 
+/** 服务器打不开、要登录才能看的页面：不去抓（抓回来的是登录页或「页面不存在」），直接请人复制 */
+function loginOnly(url: string): { siteName: string; error: string } | null {
+  const host = new URL(url).hostname.toLowerCase();
+  if (host === "tousu.sina.com.cn" || host === "tousu.sina.cn") return { siteName: "黑猫投诉", error: "黑猫投诉的页面要登录才能看，服务器抓不到" };
+  return null;
+}
+
 /** 粘贴链接后：抓标题、正文、来源、发布时间给人确认，顺便看看是不是已经收录过 */
 export async function previewManual(rawUrl: unknown): Promise<ManualDraft> {
   const url = cleanUrl(rawUrl);
   if (!url) throw new Error("请粘贴链接");
-  const page = await fetchPagePreview(url);
+  const login = loginOnly(url);
+  const page = login
+    ? { title: "", content: "", author: null, siteName: login.siteName, publishedAt: null, via: null, error: login.error }
+    : await fetchPagePreview(url);
   return {
     url,
     title: cleanFetchedTitle(page.title, page.siteName),

@@ -300,6 +300,9 @@ const MIGRATIONS: string[] = [
   ALTER TABLE projects ADD COLUMN blocked_domains TEXT NOT NULL DEFAULT '[]';
   ALTER TABLE item_bodies ADD COLUMN comments TEXT NOT NULL DEFAULT '[]';
   `,
+  /* v8：项目的点评页面（携程景点页等，本机采集器打开这些页面读取游客点评） */ `
+  ALTER TABLE projects ADD COLUMN review_pages TEXT NOT NULL DEFAULT '[]';
+  `,
 ];
 
 export function dbPath(): string {

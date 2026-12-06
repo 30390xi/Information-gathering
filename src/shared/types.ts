@@ -6,7 +6,7 @@
  * 平台与信息源
  * ------------------------------------------------------------------ */
 
-export type Platform = "news" | "weibo" | "wechat" | "douyin" | "xhs" | "video" | "web" | "forum" | "other";
+export type Platform = "news" | "weibo" | "wechat" | "douyin" | "xhs" | "video" | "review" | "complaint" | "web" | "forum" | "other";
 
 export const PLATFORM_LABEL: Record<Platform, string> = {
   news: "新闻",
@@ -15,6 +15,10 @@ export const PLATFORM_LABEL: Record<Platform, string> = {
   douyin: "抖音",
   xhs: "小红书",
   video: "视频",
+  /** OTA、地图上的游客点评（携程等），带游客打分 */
+  review: "点评",
+  /** 消费者投诉平台（黑猫投诉等） */
+  complaint: "投诉",
   web: "网页",
   forum: "论坛",
   other: "其他",
@@ -39,16 +43,20 @@ export const SOURCE_TYPES: Record<SourceType, { label: string; mode: SourceMode;
   deepseek: { label: "DeepSeek 联网搜索", mode: "search", description: "DeepSeek Search API，复用 AI 设置里的 DeepSeek 密钥，可限定域名" },
   bili: { label: "B 站视频", mode: "search", description: "B 站视频关键词搜索，免登录" },
   weibo: { label: "微博", mode: "search", description: "微博关键词搜索，需要在设置里粘贴微博登录 Cookie" },
-  local: { label: "本机采集器", mode: "search", description: "抖音、小红书等需要登录的平台，由本机浏览器采集后回传" },
+  local: { label: "本机采集器", mode: "search", description: "抖音、小红书、携程点评、黑猫投诉等需要登录或有验证的平台，由本机浏览器采集后回传" },
   api: { label: "自定义搜索接口", mode: "search", description: "站内搜索页或采购的数据接口，地址里用 {{query}} 代表搜索词" },
   rss: { label: "RSS 订阅", mode: "feed", description: "定时抓取 RSS / Atom，用项目关键词匹配" },
   html: { label: "网页栏目", mode: "feed", description: "定时抓取栏目列表页（CSS 选择器），用项目关键词匹配" },
   json: { label: "JSON 列表接口", mode: "feed", description: "定时请求返回列表的接口，用项目关键词匹配" },
 };
 
-/** 界面上怎么称呼一个信息源：「接口推送」虽然类型是 local，但不是本机采集器。 */
+/** 界面上怎么称呼一个信息源：「接口推送」「手动补录」虽然类型是 local，但不是本机采集器。 */
 export function sourceKindText(s: { type: SourceType; config: Record<string, unknown>; intervalHours: number }): { type: string; mode: string } {
-  if (s.type === "local") return s.config.site === "push" ? { type: "接口推送", mode: "外部系统推送进来" } : { type: "本机采集器", mode: "采集器采集后回传" };
+  if (s.type === "local") {
+    if (s.config.site === "push") return { type: "接口推送", mode: "外部系统推送进来" };
+    if (s.config.site === "manual") return { type: "手动补录", mode: "在后台手动录入" };
+    return { type: "本机采集器", mode: s.config.site === "ctrip" ? "按项目里的景点页读取点评" : "采集器采集后回传" };
+  }
   return { type: SOURCE_TYPES[s.type].label, mode: SOURCE_TYPES[s.type].mode === "search" ? "搜索型" : `订阅型，每 ${s.intervalHours} 小时` };
 }
 
@@ -177,6 +185,8 @@ export type ProjectInput = {
   /** 项目黑名单：这些作者 / 账号、网站的内容不收进本项目（内容照常入库） */
   blockedAuthors: string[];
   blockedDomains: string[];
+  /** 点评页面（目前是携程景点页）：本机采集器打开这些页面按最新读取游客点评，不按关键词，直接收进本项目 */
+  reviewPages: string[];
   intervalHours: number;
   aiEnabled: boolean;
   enabled: boolean;
@@ -225,7 +235,8 @@ export type ProjectView = ProjectInput & {
  * 舆情条目
  * ------------------------------------------------------------------ */
 
-export type Metrics = { likes?: number; comments?: number; shares?: number; views?: number; collects?: number };
+/** 互动量；rating 是点评的游客打分（1–5，携程等），不算互动量 */
+export type Metrics = { likes?: number; comments?: number; shares?: number; views?: number; collects?: number; rating?: number };
 
 export type MentionItem = {
   id: number;
@@ -250,7 +261,8 @@ export type MentionView = {
   projectName: string;
   matchedAt: string;
   updatedAt: string;
-  via: "search" | "feed" | "ingest" | "rematch" | "manual";
+  /** page = 来自项目设置里的点评页面（携程景点页），不按关键词 */
+  via: "search" | "feed" | "ingest" | "rematch" | "manual" | "page";
   query: string | null;
   terms: string[];
   state: "new" | "read";
@@ -282,9 +294,30 @@ export type MentionView = {
 /** 视频、笔记的热门评论（本机采集器打开详情页读到的，按点赞排序） */
 export type ItemComment = { text: string; likes: number | null; author: string | null; ip: string | null };
 
-/** 本机采集器（抖音、小红书）的搜索方式：排序、只要多少天内发布的、每条新内容带回几条热门评论（0 = 不抓） */
-export type CollectorOptions = { sort: "latest" | "general"; within: 0 | 1 | 7 | 180; comments: number };
+/** 本机采集器负责的平台：都要在采集器那台电脑的浏览器里登录或过验证 */
+export const COLLECTOR_SITES = ["douyin", "xhs", "ctrip", "heimao"] as const;
+export type CollectorSite = (typeof COLLECTOR_SITES)[number];
+export const COLLECTOR_SITE_LABEL: Record<CollectorSite, string> = { douyin: "抖音", xhs: "小红书", ctrip: "携程", heimao: "黑猫投诉" };
+
+export function isCollectorSite(v: unknown): v is CollectorSite {
+  return typeof v === "string" && (COLLECTOR_SITES as readonly string[]).includes(v);
+}
+
+/**
+ * 本机采集器的采集方式（存在源的配置里，随任务下发，不用改采集器脚本）：
+ *   抖音、小红书  排序、只要多少天内发布的、每条新内容带回几条热门评论（0 = 不抓）
+ *   携程点评      只要多少天内的、是否只要中差评（lowOnly：3 分及以下）
+ *   黑猫投诉      只要多少天内的
+ */
+export type CollectorOptions = { sort: "latest" | "general"; within: 0 | 1 | 7 | 180; comments: number; lowOnly?: boolean };
 export const DEFAULT_COLLECTOR_OPTIONS: CollectorOptions = { sort: "latest", within: 7, comments: 0 };
+
+/** 各平台的默认采集方式：投诉少而且时效长，默认看半年；携程默认只要中差评 */
+export function defaultCollectorOptions(site: unknown): CollectorOptions {
+  if (site === "ctrip") return { sort: "latest", within: 7, comments: 0, lowOnly: true };
+  if (site === "heimao") return { sort: "latest", within: 180, comments: 0 };
+  return DEFAULT_COLLECTOR_OPTIONS;
+}
 export const COLLECTOR_WITHIN_TEXT: Record<CollectorOptions["within"], string> = { 1: "24 小时内", 7: "一周内", 180: "半年内", 0: "不限" };
 
 /** 原文里的一处关键词命中（UTF-16 下标，左闭右开）：主体词或限定词 */

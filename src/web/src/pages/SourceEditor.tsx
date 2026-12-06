@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { FlaskConical, Plus, Trash2, X } from "lucide-react";
 import type { Platform, SourceType, SourceView } from "../../../shared/types.ts";
-import { COLLECTOR_WITHIN_TEXT, DEFAULT_COLLECTOR_OPTIONS, PLATFORM_LABEL, PLATFORMS, SOURCE_TYPES } from "../../../shared/types.ts";
+import { COLLECTOR_WITHIN_TEXT, defaultCollectorOptions, PLATFORM_LABEL, PLATFORMS, SOURCE_TYPES } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
 import { useApi } from "../lib/hooks.ts";
 import { fmtTime } from "../lib/format.ts";
@@ -69,39 +69,61 @@ function newDraft(kind: Kind): Draft {
   return { ...base, type: kind, config: { url: "" } };
 }
 
-/** 抖音、小红书的搜索方式：随采集任务下发给本机采集器，不用改采集器脚本 */
+/** 本机采集器的采集方式：随采集任务下发，不用改采集器脚本。抖音、小红书有排序和热门评论；携程有「只要中差评」；黑猫投诉只有时间范围 */
 function CollectorOptionsPanel({ site, config, onChange }: { site: string; config: Record<string, unknown>; onChange: (patch: Record<string, unknown>) => void }) {
+  const def = defaultCollectorOptions(site);
   const sort = config.sort === "general" ? "general" : "latest";
-  const within = [0, 1, 7, 180].includes(Number(config.within)) ? Number(config.within) : DEFAULT_COLLECTOR_OPTIONS.within;
+  const within = [0, 1, 7, 180].includes(Number(config.within)) ? Number(config.within) : def.within;
   const comments = Number(config.comments ?? 0) || 0;
+  const lowOnly = config.lowOnly === undefined ? def.lowOnly === true : config.lowOnly === true;
+  const withinField = (hint: string) => (
+    <Field label="发布时间" hint={hint}>
+      <select className="field" value={within} onChange={(e) => onChange({ within: Number(e.target.value) })}>
+        {[1, 7, 180, 0].map((d) => (
+          <option key={d} value={d}>
+            {COLLECTOR_WITHIN_TEXT[d as 0 | 1 | 7 | 180]}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
   return (
-    <Panel title="搜索方式">
-      <div className="grid gap-5 sm:grid-cols-3">
-        <Field label="排序" hint="按最新发布，比「综合」少抓几个月前的老爆款。">
-          <select className="field" value={sort} onChange={(e) => onChange({ sort: e.target.value })}>
-            <option value="latest">最新发布</option>
-            <option value="general">综合</option>
-          </select>
-        </Field>
-        <Field label="发布时间" hint={site === "xhs" ? "小红书页面上找得到筛选项时才生效。" : "采集每 5 小时一轮时，选 24 小时内最省事。"}>
-          <select className="field" value={within} onChange={(e) => onChange({ within: Number(e.target.value) })}>
-            {[1, 7, 180, 0].map((d) => (
-              <option key={d} value={d}>
-                {COLLECTOR_WITHIN_TEXT[d as 0 | 1 | 7 | 180]}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="热门评论" hint="新内容打开详情页带回高赞评论给 AI 研判；每条多等十几秒，也更容易触发验证。">
-          <select className="field" value={comments} onChange={(e) => onChange({ comments: Number(e.target.value) })}>
-            <option value={0}>不抓</option>
-            <option value={5}>每条带回 5 条</option>
-            <option value={10}>每条带回 10 条</option>
-            <option value={20}>每条带回 20 条</option>
-          </select>
-        </Field>
-      </div>
-      <p className="mt-3 text-[13px] text-ink-3">改完保存后，采集器下一轮取任务时生效（需要 2026-12 之后的采集器脚本）。</p>
+    <Panel title={site === "ctrip" ? "读取方式" : "搜索方式"}>
+      {site === "ctrip" ? (
+        <div className="grid gap-5 sm:grid-cols-2">
+          {withinField("只回传这段时间里发表的点评。每轮最多往后翻 3 页（约 30 条），读到已经收录过的就停。")}
+          <label className="flex items-start gap-3 sm:pt-6">
+            <Toggle checked={lowOnly} onChange={(v) => onChange({ lowOnly: v })} label="只要中差评" />
+            <span>
+              只要中差评
+              <span className="mt-0.5 block text-[13px] text-ink-3">3 分及以下的点评；关掉则好评也收进来，AI 照常研判。</span>
+            </span>
+          </label>
+        </div>
+      ) : site === "heimao" ? (
+        <div className="grid gap-5 sm:grid-cols-2">{withinField("投诉少、处理周期长，默认看半年内的；第一轮会把这段时间的投诉补进来。")}</div>
+      ) : (
+        <div className="grid gap-5 sm:grid-cols-3">
+          <Field label="排序" hint="按最新发布，比「综合」少抓几个月前的老爆款。">
+            <select className="field" value={sort} onChange={(e) => onChange({ sort: e.target.value })}>
+              <option value="latest">最新发布</option>
+              <option value="general">综合</option>
+            </select>
+          </Field>
+          {withinField(site === "xhs" ? "小红书页面上找得到筛选项时才生效。" : "采集每 5 小时一轮时，选 24 小时内最省事。")}
+          <Field label="热门评论" hint="新内容打开详情页带回高赞评论给 AI 研判；每条多等十几秒，也更容易触发验证。">
+            <select className="field" value={comments} onChange={(e) => onChange({ comments: Number(e.target.value) })}>
+              <option value={0}>不抓</option>
+              <option value={5}>每条带回 5 条</option>
+              <option value={10}>每条带回 10 条</option>
+              <option value={20}>每条带回 20 条</option>
+            </select>
+          </Field>
+        </div>
+      )}
+      <p className="mt-3 text-[13px] text-ink-3">
+        改完保存后，采集器下一轮取任务时生效（需要 2026-12 之后的采集器脚本{site === "ctrip" || site === "heimao" ? "；旧版采集器不会采集这个平台，请先更新" : ""}）。
+      </p>
     </Panel>
   );
 }
@@ -435,7 +457,21 @@ export function SourceEditor({ id }: { id: string | null }) {
               <BuiltinNote text="在「采集结果」或项目页点「补录舆情」手动录入的内容记在这个源下。" href="#/results" action="去补录" />
             ) : (
               <>
-                <BuiltinNote text="抖音、小红书需要登录且有反爬，由放在公司电脑上的本机采集器用浏览器采集后回传。" href="#/settings/collector" action="查看本机采集器说明" />
+                {draft.config.site === "ctrip" ? (
+                  <BuiltinNote
+                    text="携程点评由本机采集器打开各项目设置里「点评页面」填的携程景点页，切到按时间排序，读取页面自己加载的游客点评后回传。点评不按关键词，直接收进对应项目；点评里提到了别的景区，那个项目按关键词照常收录。"
+                    href="#/settings/collector"
+                    action="查看本机采集器说明"
+                  />
+                ) : draft.config.site === "heimao" ? (
+                  <BuiltinNote
+                    text="黑猫投诉要登录微博才能搜索，服务器直接请求拿不到。由本机采集器用项目搜索词在黑猫投诉里搜索后回传，第一次用请在采集电脑上运行 login heimao 扫码登录微博。投诉详情页同样要登录，内容用搜索结果里的摘要（带投诉对象和诉求）。"
+                    href="#/settings/collector"
+                    action="查看本机采集器说明"
+                  />
+                ) : (
+                  <BuiltinNote text="抖音、小红书需要登录且有反爬，由放在公司电脑上的本机采集器用浏览器采集后回传。" href="#/settings/collector" action="查看本机采集器说明" />
+                )}
                 <CollectorOptionsPanel site={String(draft.config.site)} config={draft.config} onChange={(patch) => setDraft((d) => (d ? { ...d, config: { ...d.config, ...patch } } : d))} />
               </>
             ))}

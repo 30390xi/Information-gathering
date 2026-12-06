@@ -6,6 +6,7 @@ import { getCollectSettings } from "../settings.ts";
 import { cleanWordList, compileRule, queriesFromKeywords, RULE_LIMITS, type CompiledRule } from "./matcher.ts";
 import { listSources } from "./sources.ts";
 import { cleanBlocklist } from "./blocklist.ts";
+import { cleanReviewPages } from "./review-pages.ts";
 import { runningProjects } from "./state.ts";
 import type { DailyBucket, ProjectInput, ProjectView } from "../../shared/types.ts";
 
@@ -31,6 +32,7 @@ type DbProject = {
   excluded_source_ids: string;
   blocked_authors: string;
   blocked_domains: string;
+  review_pages: string;
   interval_hours: number;
   ai_enabled: number;
   enabled: number;
@@ -55,6 +57,7 @@ function toRow(r: DbProject): ProjectRow {
     excludedSourceIds: parseJson<string[]>(r.excluded_source_ids, []),
     blockedAuthors: parseJson<string[]>(r.blocked_authors, []),
     blockedDomains: parseJson<string[]>(r.blocked_domains, []),
+    reviewPages: parseJson<string[]>(r.review_pages, []),
     intervalHours: r.interval_hours,
     aiEnabled: r.ai_enabled === 1,
     enabled: r.enabled === 1,
@@ -121,6 +124,7 @@ export function validateProjectInput(raw: Record<string, unknown>, prev?: Projec
     excludedSourceIds: [...new Set(ids("excludedSourceIds"))],
     blockedAuthors: blocked.authors,
     blockedDomains: blocked.domains,
+    reviewPages: raw.reviewPages === undefined && prev ? prev.reviewPages : cleanReviewPages(raw.reviewPages),
     intervalHours: Number.isFinite(hours) ? Math.min(Math.max(hours, 1), 168) : 5,
     aiEnabled: raw.aiEnabled === undefined ? prev?.aiEnabled ?? true : Boolean(raw.aiEnabled),
     enabled: raw.enabled === undefined ? prev?.enabled ?? true : Boolean(raw.enabled),
@@ -139,6 +143,7 @@ function bindInput(p: ProjectInput): (string | number)[] {
     JSON.stringify(p.excludedSourceIds),
     JSON.stringify(p.blockedAuthors),
     JSON.stringify(p.blockedDomains),
+    JSON.stringify(p.reviewPages),
     p.intervalHours,
     p.aiEnabled ? 1 : 0,
     p.enabled ? 1 : 0,
@@ -149,8 +154,8 @@ export function createProject(input: ProjectInput): ProjectRow {
   const now = nowIso();
   const r = run(
     `INSERT INTO projects (name, description, keywords, must_words, exclude_words, search_queries, source_ids, excluded_source_ids,
-       blocked_authors, blocked_domains, interval_hours, ai_enabled, enabled, next_run_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       blocked_authors, blocked_domains, review_pages, interval_hours, ai_enabled, enabled, next_run_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ...bindInput(input),
     // 新项目尽快跑第一轮
     input.enabled ? now : null,
@@ -172,7 +177,7 @@ export function updateProject(id: number, input: ProjectInput): ProjectRow {
   }
   run(
     `UPDATE projects SET name = ?, description = ?, keywords = ?, must_words = ?, exclude_words = ?, search_queries = ?, source_ids = ?,
-       excluded_source_ids = ?, blocked_authors = ?, blocked_domains = ?, interval_hours = ?, ai_enabled = ?, enabled = ?, next_run_at = ?, updated_at = ?
+       excluded_source_ids = ?, blocked_authors = ?, blocked_domains = ?, review_pages = ?, interval_hours = ?, ai_enabled = ?, enabled = ?, next_run_at = ?, updated_at = ?
      WHERE id = ?`,
     ...bindInput(input),
     next,

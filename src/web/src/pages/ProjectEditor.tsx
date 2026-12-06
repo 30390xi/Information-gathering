@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2, TriangleAlert } from "lucide-react";
 import type { ProjectInput, ProjectView, SourceView } from "../../../shared/types.ts";
 import { PLATFORM_LABEL, sourceKindText } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
@@ -24,6 +24,7 @@ const EMPTY: ProjectInput = {
   excludedSourceIds: [],
   blockedAuthors: [],
   blockedDomains: [],
+  reviewPages: [],
   intervalHours: 5,
   aiEnabled: true,
   enabled: true,
@@ -59,6 +60,7 @@ export function ProjectEditor({ id }: { id: number | null }) {
         excludedSourceIds: p.excludedSourceIds,
         blockedAuthors: p.blockedAuthors,
         blockedDomains: p.blockedDomains,
+        reviewPages: p.reviewPages,
         intervalHours: p.intervalHours,
         aiEnabled: p.aiEnabled,
         enabled: p.enabled,
@@ -97,7 +99,9 @@ export function ProjectEditor({ id }: { id: number | null }) {
     setSaving(true);
     setError(null);
     try {
-      const saved = id ? await api.put<ProjectView & { rematched?: number }>(`/api/projects/${id}`, form) : await api.post<ProjectView>("/api/projects", form);
+      // 点评页面边输边存的是原样的几行，保存时去掉空行
+      const body = { ...form, reviewPages: form.reviewPages.map((u) => u.trim()).filter(Boolean) };
+      const saved = id ? await api.put<ProjectView & { rematched?: number }>(`/api/projects/${id}`, body) : await api.post<ProjectView>("/api/projects", body);
       void reloadProjects();
       toast(id ? (saved && "rematched" in saved && saved.rematched ? `已保存，按新规则补录了 ${saved.rematched} 条` : "已保存") : "项目已创建，正在采集第一轮");
       navigate(`/p/${saved.id}`);
@@ -117,6 +121,17 @@ export function ProjectEditor({ id }: { id: number | null }) {
   };
 
   const effectiveQueries = form.searchQueries.length ? form.searchQueries : queriesFrom(form.keywords);
+  // 填了携程景点页，但「携程点评」这个源用不了时提醒一句
+  const ctrip = sources.data?.find((s) => s.id === "ctrip");
+  const ctripNote = !ctrip || !form.reviewPages.some((u) => u.trim())
+    ? null
+    : !ctrip.enabled
+      ? "信息源「携程点评」已停用，填了也不会采集，请先在「信息源」里启用。"
+      : form.excludedSourceIds.includes("ctrip")
+        ? "上面「信息源」里关掉了「携程点评」，填了也不会采集。"
+        : !ctrip.available
+          ? `携程点评由本机采集器采集：${ctrip.unavailableReason ?? "暂时用不了"}。`
+          : null;
 
   return (
     <div className="max-w-[1360px]">
@@ -208,6 +223,35 @@ export function ProjectEditor({ id }: { id: number | null }) {
                   </a>
                 </fieldset>
               </div>
+            )}
+          </Panel>
+
+          <Panel title="点评页面">
+            <p className="mb-4 text-[13px] leading-relaxed text-ink-2">
+              景区在携程上的景点页。本机采集器每轮打开这些页面，按最新读取游客点评（默认只要 3 分及以下的中差评，可以在「信息源 → 携程点评」里改），不按关键词，直接收进本项目。
+            </p>
+            <Field
+              label="携程景点页"
+              hint={
+                <>
+                  在电脑浏览器打开携程的景点页，复制地址栏里的链接，每行一个，例如 https://you.ctrip.com/sight/jiuzhaigou25/1452.html。景区有多个景点页（不同入口、分景点）可以都填上，最多 10 个。美团、大众点评、高德之后再支持。
+                </>
+              }
+            >
+              <textarea
+                className="field font-mono text-[13px]"
+                rows={3}
+                value={form.reviewPages.join("\n")}
+                onChange={(e) => set("reviewPages", e.target.value.split("\n"))}
+                placeholder="https://you.ctrip.com/sight/…/….html"
+                spellCheck={false}
+              />
+            </Field>
+            {ctripNote && (
+              <p className="mt-3 flex items-start gap-1.5 text-[13px] text-mid">
+                <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                {ctripNote}
+              </p>
             )}
           </Panel>
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CircleCheck, CircleX, Info, PlugZap, TriangleAlert } from "lucide-react";
 import type { AiSettingsView, Blocklist, CollectorStatus, CollectSettings, CookieStatusView, WeiboAccountStatus } from "../../../shared/types.ts";
+import { COLLECTOR_SITE_LABEL } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
 import type { SettingsSection } from "../lib/router.ts";
 import { useApi } from "../lib/hooks.ts";
@@ -23,7 +24,7 @@ const SECTION_TITLE: Record<SettingsSection, { title: string; hint: string }> = 
   ai: { title: "AI 模型", hint: "研判用的大模型。默认 DeepSeek，也可以接任意 OpenAI 兼容的服务；下面能看到近 7 / 30 天的用量与预估费用。" },
   collect: { title: "采集与保留", hint: "新项目的默认采集间隔、每次取多少条、正文兜底、数据保留时间，以及全局的作者 / 域名黑名单。" },
   accounts: { title: "平台账号", hint: "需要登录才能搜索的平台（目前是微博）。" },
-  collector: { title: "本机采集器", hint: "抖音、小红书由放在公司电脑上的采集器采集后回传。" },
+  collector: { title: "本机采集器", hint: "抖音、小红书、黑猫投诉、携程点评由放在公司电脑上的采集器采集后回传。" },
   brief: { title: "推送与预警", hint: "定时生成舆情日报、周报，系统出问题时实时预警，都推送到企业微信、钉钉、飞书群或自家平台。" },
 };
 
@@ -373,7 +374,7 @@ function WeiboStatus({ w, testing }: { w: WeiboAccountStatus; testing: boolean }
   );
 }
 
-const SITE_NAME: Record<string, string> = { douyin: "抖音", xhs: "小红书" };
+const SITE_NAME: Record<string, string> = COLLECTOR_SITE_LABEL;
 
 function CollectorSection({ lastSeen, status }: { lastSeen: string | null; status: CollectorStatus | null }) {
   const origin = window.location.origin;
@@ -384,7 +385,7 @@ function CollectorSection({ lastSeen, status }: { lastSeen: string | null; statu
     <section id="collector" className="scroll-mt-20">
       <Panel title="安装与运行">
         <p className="mb-3 text-[14px] text-ink-2">
-          抖音、小红书要登录且反爬严格，服务器直接请求拿不到数据。本机采集器运行在一台常开的电脑上，用真实的浏览器（Chrome）登录后按项目搜索词搜索，再把结果推送回来。它低频运行（默认每 5 小时一轮），模拟正常浏览。
+          抖音、小红书、黑猫投诉要登录，携程有滑块验证，服务器直接请求拿不到数据。本机采集器运行在一台常开的电脑上，用真实的浏览器（Chrome）登录后按项目搜索词搜索（携程按项目设置里填的景点页读取点评），再把结果推送回来。它低频运行（默认每 5 小时一轮），模拟正常浏览。
         </p>
         <div className="mb-4 space-y-1 text-[13px]">
           {lastSeen ? (
@@ -428,6 +429,10 @@ function CollectorSection({ lastSeen, status }: { lastSeen: string | null; statu
             扫码登录（只需一次，登录状态保存在那台电脑上）：
             <Code text="node scripts/local-collector.mjs login douyin" />
             <Code text="node scripts/local-collector.mjs login xhs" />
+            <Code text="node scripts/local-collector.mjs login heimao" />
+            黑猫投诉用微博账号扫码登录。携程不登录也能看点评，登录后验证少一些；采集时遇到滑块验证，也是运行
+            <code className="mx-1 rounded bg-sunken px-1">login ctrip</code>
+            打开浏览器手动拖一下。不用的平台可以在「信息源」里停用。
           </li>
           <li>
             启动采集（建议设为开机自启）：

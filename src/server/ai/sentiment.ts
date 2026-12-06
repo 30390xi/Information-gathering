@@ -7,7 +7,7 @@
  * 人工校正过的结论会作为示例带进提示词，越用越贴合口径。
  * 每次调用的 Token 用量记进 ai_usage（设置页的「AI 消耗与成本」）。
  */
-import { all, get, nowIso, run } from "../db.ts";
+import { all, get, nowIso, parseJson, run } from "../db.ts";
 import { aiReady, aiUsedToday, getAiSettings, type AiSettings } from "../settings.ts";
 import { chatCompletion, usageOfError } from "./client.ts";
 import { recordAiUsage, type TokenUsage } from "./usage.ts";
@@ -77,6 +77,8 @@ export function buildSystemPrompt(project: Pick<ProjectRow, "name" | "descriptio
     "7. reason：不超过 30 字，说明打分理由。",
     "",
     "有的视频、笔记附有热门评论（comments，按点赞从高到低）：这类内容的标题常常只是引子（例如「刚从 XX 回来，听我一句劝」），真正的态度和细节在评论里。判断相关性、情感和风险时要结合评论，多条高赞评论集中反映的问题按负面计。",
+    "平台为「点评」的是游客在携程等平台上对本项目的点评，rating 是游客自己打的分（满分 5 分）：情感以点评内容为准、参考打分，1–2 分的通常是差评；publisher 一般是 user。",
+    "平台为「投诉」的是消费者在黑猫投诉等平台上的投诉，正文开头写了投诉对象和诉求：投诉对象是本项目（或本项目的票务、索道、酒店等经营方）时，score 一般为 1–2，risk 至少 medium；只是顺带提到本项目的，按实际关系判断相关性。",
   ];
   if (examples.length) {
     lines.push("", "【人工校正过的例子】（遇到类似内容请参照这个口径）", ...examples.map((e) => `- ${e}`));
@@ -102,6 +104,8 @@ type PendingRow = {
   published_at: string;
   /** 热门评论（JSON） */
   comments?: string;
+  /** 互动量（JSON），点评的游客打分在 rating 里 */
+  metrics?: string;
 };
 
 const COMMENTS_LEN = 600;
@@ -135,12 +139,20 @@ function beijingTime(iso: string): string {
   return new Date(Date.parse(iso) + 8 * 3_600_000).toISOString().slice(0, 16).replace("T", " ");
 }
 
+/** 点评的游客打分：「2/5」；没有打分返回 null */
+function ratingText(metrics: string | undefined): string | null {
+  if (!metrics || metrics === "{}") return null;
+  const r = parseJson<{ rating?: unknown }>(metrics, {}).rating;
+  return typeof r === "number" && r > 0 && r <= 5 ? `${r}/5` : null;
+}
+
 export function buildUserPayload(rows: PendingRow[], terms: CompiledTerm[]): string {
   return JSON.stringify(
     rows.map((r, index) => {
       // 长文只截取关键词附近的一段，评价对象更聚焦
       const source = r.content || r.summary || "";
       const text = r.content ? makeSnippet(source, terms, TEXT_LEN).text : source.slice(0, TEXT_LEN);
+      const rating = ratingText(r.metrics);
       return {
         index,
         platform: isPlatform(r.platform) ? PLATFORM_LABEL[r.platform] : r.platform,
@@ -148,6 +160,7 @@ export function buildUserPayload(rows: PendingRow[], terms: CompiledTerm[]): str
         published: beijingTime(r.published_at),
         title: r.title.slice(0, 160),
         text,
+        ...(rating ? { rating } : {}),
         ...(commentLines(r.comments).length ? { comments: commentLines(r.comments) } : {}),
       };
     }),
@@ -303,7 +316,7 @@ export async function drainAiQueue(opts: { maxRows?: number } = {}): Promise<num
     const now = Date.now();
     const rows = all<PendingRow>(
       `SELECT m.id, m.project_id, m.ai_attempts, m.published_at, i.title, i.summary, COALESCE(b.content, '') AS content, i.author, i.site_name, i.platform,
-              COALESCE(b.comments, '[]') AS comments
+              COALESCE(b.comments, '[]') AS comments, i.metrics
          FROM mentions m JOIN items i ON i.id = m.item_id LEFT JOIN item_bodies b ON b.item_id = i.id
         WHERE m.ai_status = 'pending' AND m.deleted_at IS NULL AND (m.ai_next_at IS NULL OR m.ai_next_at <= ?)
           AND (i.content_status != 'pending' OR m.matched_at <= ?)

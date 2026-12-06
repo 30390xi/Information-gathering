@@ -76,6 +76,7 @@ test("抖音、小红书的搜索方式：保存在源里，随采集任务下�
   assert.deepEqual(collectorTasks().map((t) => [t.site, t.options]), [
     ["douyin", { sort: "latest", within: 7, comments: 0 }],
     ["xhs", { sort: "latest", within: 7, comments: 0 }],
+    ["heimao", { sort: "latest", within: 180, comments: 0 }],
   ]);
   const prev = getSource("douyin")!;
   updateSource("douyin", validateSourceInput({ config: { site: "douyin", sort: "general", within: 1, comments: 50 } }, prev));

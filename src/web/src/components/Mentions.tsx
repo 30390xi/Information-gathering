@@ -126,6 +126,7 @@ export function MentionRow({ m, onChange, onOpen, showProject = false }: { m: Me
           <span>{PLATFORM_LABEL[m.item.platform]}</span>
           {m.item.author && m.item.author !== m.item.siteName && <span>{m.item.author}</span>}
           <span title={`入库于 ${fmtTime(m.matchedAt)}`}>{fmtTime(m.item.publishedAt ?? m.item.firstSeenAt)}</span>
+          {m.item.metrics.rating !== undefined && <span className="tnum text-ink-2">游客打分 {m.item.metrics.rating}/5</span>}
           {metrics.slice(0, 3).map((t) => (
             <span key={t} className="tnum">
               {t}
@@ -141,7 +142,7 @@ export function MentionRow({ m, onChange, onOpen, showProject = false }: { m: Me
           {corrected && <span className="text-ink-2">已人工校正</span>}
           {m.ai.status === "pending" && <span>等待 AI 研判</span>}
           {m.ai.status === "failed" && <span className="text-high">研判失败</span>}
-          {m.via === "manual" ? <span>手动补录</span> : m.terms.length > 0 && <span>命中「{m.terms.join("」「")}」</span>}
+          {m.via === "manual" ? <span>手动补录</span> : m.via === "page" ? <span>景点页点评</span> : m.terms.length > 0 && <span>命中「{m.terms.join("」「")}」</span>}
         </div>
       </div>
     </li>
@@ -503,11 +504,12 @@ export function MentionDrawer({
               <Meta label="入库时间">{fmtTime(m.matchedAt)}</Meta>
               <Meta label="采集渠道">
                 {m.item.sourceName}
-                {m.query ? `，搜索词「${m.query}」` : ""}
+                {m.query ? (m.via === "page" ? `，景点页「${m.query}」` : `，搜索词「${m.query}」`) : ""}
                 {m.via === "rematch" ? "（规则调整后补录）" : ""}
                 {m.via === "manual" && m.item.sourceId !== "manual" ? "（手动补录到本项目）" : ""}
               </Meta>
-              <Meta label="命中词">{m.terms.length ? m.terms.join("、") : m.via === "manual" ? "手动补录，不按关键词" : "–"}</Meta>
+              <Meta label="命中词">{m.terms.length ? m.terms.join("、") : m.via === "manual" ? "手动补录，不按关键词" : m.via === "page" ? "来自本项目的点评页面，不按关键词" : "–"}</Meta>
+              {m.item.metrics.rating !== undefined && <Meta label="游客打分">{m.item.metrics.rating} 分（满分 5 分）</Meta>}
               {metricText(m.item.metrics).length > 0 && <Meta label="互动">{metricText(m.item.metrics).join("，")}</Meta>}
               <Meta label="原文链接">
                 {m.item.url ? (

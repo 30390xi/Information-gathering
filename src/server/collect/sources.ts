@@ -2,7 +2,7 @@
  * 信息源管理：内置源、自定义源的增删改查，以及「某个项目实际用哪些源」。
  *
  * 作用范围：
- *   public  公共源，对所有项目生效（项目可以单独关闭）——360 新闻、DeepSeek、B 站、微博、抖音、小红书；
+ *   public  公共源，对所有项目生效（项目可以单独关闭）——360 新闻、DeepSeek、B 站、微博、抖音、小红书、黑猫投诉、携程点评；
  *   project 专属源，只对勾选了它的项目生效——比如「四川主流媒体」只给四川的景区用。
  */
 import { all, get, getSetting, nowIso, parseJson, run, setSetting } from "../db.ts";
@@ -20,7 +20,8 @@ import {
   type SourceScope,
   type SourceType,
   type SourceView,
-  DEFAULT_COLLECTOR_OPTIONS,
+  defaultCollectorOptions,
+  isCollectorSite,
   type CollectorOptions,
 } from "../../shared/types.ts";
 
@@ -96,26 +97,45 @@ const SEEDS: Seed[] = [
   { id: "weibo", name: "微博", type: "weibo", platform: "weibo", scope: "public", config: {}, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
   { id: "douyin", name: "抖音", type: "local", platform: "douyin", scope: "public", config: { site: "douyin" }, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
   { id: "xhs", name: "小红书", type: "local", platform: "xhs", scope: "public", config: { site: "xhs" }, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
+  // 黑猫投诉：要登录微博才能搜，详情页服务器也打不开，正文就用搜索结果里的摘要
+  { id: "heimao", name: "黑猫投诉", type: "local", platform: "complaint", scope: "public", config: { site: "heimao" }, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
+  // 携程点评：按项目设置里填的携程景点页读取游客点评，不按关键词
+  { id: "ctrip", name: "携程点评", type: "local", platform: "review", scope: "public", config: { site: "ctrip" }, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
   // 采购的数据服务、自家其他系统通过开放接口 POST /open/v1/ingest 推送进来的内容
   { id: "push", name: "接口推送", type: "local", platform: "other", scope: "public", config: { site: "push" }, enabled: true, fetchContent: true, intervalHours: 5, builtin: true },
   // 后台「补录舆情」手动录入的内容
   { id: "manual", name: "手动补录", type: "local", platform: "other", scope: "public", config: { site: "manual" }, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
 ];
 
-/** 抖音、小红书的搜索方式（存在源的配置里，随采集任务下发给本机采集器） */
-export function cleanCollectorOptions(input: Record<string, unknown>): CollectorOptions {
-  const within = Number(input.within ?? DEFAULT_COLLECTOR_OPTIONS.within);
-  const comments = Math.round(Number(input.comments ?? DEFAULT_COLLECTOR_OPTIONS.comments));
+/**
+ * 本机采集器的采集方式（存在源的配置里，随采集任务下发）。site 不传时按配置里的 site。
+ * 抖音、小红书用排序、时间范围、热门评论；黑猫投诉只用时间范围；携程点评用时间范围和「只要中差评」。
+ */
+export function cleanCollectorOptions(input: Record<string, unknown>, site: unknown = input.site): CollectorOptions {
+  const def = defaultCollectorOptions(site);
+  const within = Number(input.within ?? def.within);
+  const okWithin = within === 0 || within === 1 || within === 7 || within === 180 ? within : def.within;
+  if (site === "heimao") return { sort: "latest", within: okWithin, comments: 0 };
+  if (site === "ctrip") return { sort: "latest", within: okWithin, comments: 0, lowOnly: input.lowOnly === undefined ? def.lowOnly === true : input.lowOnly === true };
+  const comments = Math.round(Number(input.comments ?? def.comments));
   return {
     sort: input.sort === "general" ? "general" : "latest",
-    within: within === 0 || within === 1 || within === 7 || within === 180 ? within : DEFAULT_COLLECTOR_OPTIONS.within,
+    within: okWithin,
     comments: Number.isFinite(comments) ? Math.min(Math.max(comments, 0), 20) : 0,
   };
 }
 
-/** 由本机采集器采集的源（抖音、小红书）；同为 local 类型的「接口推送」「手动补录」不算 */
+/** 由本机采集器采集的源（抖音、小红书、黑猫投诉、携程点评）；同为 local 类型的「接口推送」「手动补录」不算 */
 export function isCollectorSource(s: Pick<SourceRow, "type" | "config">): boolean {
-  return s.type === "local" && (s.config.site === "douyin" || s.config.site === "xhs");
+  return s.type === "local" && isCollectorSite(s.config.site);
+}
+
+/**
+ * 按项目里填的页面采集的源（携程点评）：页面本身就是这个项目的，内容不按关键词、排除词匹配，直接收进发起采集的项目；
+ * 其它项目照常按关键词匹配（点评里提到了别的景区，那个景区也会收到）。
+ */
+export function isPageSource(s: Pick<SourceRow, "type" | "config">): boolean {
+  return s.type === "local" && s.config.site === "ctrip";
 }
 
 /** 首次启动时放一个专属源示例，演示「按域名站内搜索」；可以随意修改或删除。 */
@@ -144,7 +164,10 @@ function insertSeed(s: Seed): void {
 }
 
 export function seedSources(): void {
-  for (const s of SEEDS) insertSeed(s);
+  // 老系统停用了抖音和小红书（不用本机采集器）时，后来加的采集器平台（黑猫投诉、携程点评）也默认停用，免得一升级就报「采集器离线」
+  const old = all<{ enabled: number }>("SELECT enabled FROM sources WHERE id IN ('douyin', 'xhs')");
+  const collectorOff = old.length === 2 && old.every((r) => r.enabled === 0);
+  for (const s of SEEDS) insertSeed(collectorOff && s.type === "local" && isCollectorSite(s.config.site) ? { ...s, enabled: false } : s);
   if (!getSetting<boolean>("seeded_examples", false)) {
     for (const s of EXAMPLES) insertSeed(s);
     setSetting("seeded_examples", true);
@@ -318,9 +341,9 @@ export function cleanSourceConfig(type: SourceType, input: Record<string, unknow
     case "weibo":
       return {};
     case "local": {
-      const site = input.site === "xhs" || input.site === "push" || input.site === "manual" ? input.site : "douyin";
-      if (site !== "douyin" && site !== "xhs") return { site };
-      return { site, ...cleanCollectorOptions(input) };
+      const site = isCollectorSite(input.site) || input.site === "push" || input.site === "manual" ? input.site : "douyin";
+      if (!isCollectorSite(site)) return { site };
+      return { site, ...cleanCollectorOptions(input, site) };
     }
     case "rss":
     case "html":

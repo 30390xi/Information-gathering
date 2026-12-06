@@ -314,7 +314,10 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
                       )}
                       <td className={cx(TD, "text-[13px]")}>
                         <div className="max-w-[10em] truncate">{m.item.siteName || m.item.sourceName}</div>
-                        <div className="text-ink-3">{PLATFORM_LABEL[m.item.platform]}</div>
+                        <div className="text-ink-3">
+                          {PLATFORM_LABEL[m.item.platform]}
+                          {m.item.metrics.rating !== undefined && <span className="tnum text-ink-2"> · 打分 {m.item.metrics.rating}/5</span>}
+                        </div>
                       </td>
                       <td className={cx(TD, "tnum text-[13px] whitespace-nowrap")}>
                         <div title="发布时间">{fmtTime(m.item.publishedAt ?? m.item.firstSeenAt)}</div>

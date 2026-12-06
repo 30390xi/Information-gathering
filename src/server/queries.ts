@@ -99,7 +99,7 @@ function toMentionView(r: MentionRow, dupCount = 0): MentionView {
     projectName: r.project_name,
     matchedAt: r.matched_at,
     updatedAt: r.updated_at,
-    via: (["search", "feed", "ingest", "rematch", "manual"].includes(r.via) ? r.via : "search") as MentionView["via"],
+    via: (["search", "feed", "ingest", "rematch", "manual", "page"].includes(r.via) ? r.via : "search") as MentionView["via"],
     query: r.query,
     terms: parseJson<string[]>(r.terms, []),
     state: r.state === "read" ? "read" : "new",
@@ -579,7 +579,8 @@ export function exportMentionsCsv(filter: MentionFilter, scope: ListScope): stri
     if (rows.length >= r.total || !r.items.length) break;
   }
   return toCsv(
-    ["项目", "标题", "链接", "平台", "来源", "作者", "发布时间", "情感", "分数", "类别", "风险", "发布主体", "AI 摘要", "研判理由", "命中词", "入库时间"],
+    // 游客打分（携程点评等）加在最后，不打乱原来各列的位置
+    ["项目", "标题", "链接", "平台", "来源", "作者", "发布时间", "情感", "分数", "类别", "风险", "发布主体", "AI 摘要", "研判理由", "命中词", "入库时间", "游客打分"],
     rows.map((m) => [
       m.projectName,
       m.item.title,
@@ -597,6 +598,7 @@ export function exportMentionsCsv(filter: MentionFilter, scope: ListScope): stri
       m.ai.reason,
       m.terms.join("、"),
       beijing(m.matchedAt),
+      m.item.metrics.rating ?? "",
     ]),
   );
 }

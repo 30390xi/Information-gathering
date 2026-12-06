@@ -1,10 +1,15 @@
 #!/usr/bin/env node
-// 本机采集器：在一台常开的电脑上，用真实的 Chrome 登录抖音、小红书，按舆情系统下发的项目搜索词低频搜索，
-// 把结果推送回舆情系统。登录状态只保存在这台电脑上，不会上传。
+// 本机采集器：在一台常开的电脑上，用真实的 Chrome 登录抖音、小红书、黑猫投诉（微博账号）、携程，
+// 按舆情系统下发的任务低频采集，把结果推送回舆情系统。登录状态只保存在这台电脑上，不会上传。
+//   抖音、小红书、黑猫投诉：用项目的搜索词搜索；
+//   携程点评：打开项目设置里填的携程景点页，按最新读取游客点评。
 //
 // 用法：
 //   node scripts/local-collector.mjs login douyin   打开浏览器，扫码登录抖音（只需一次）
 //   node scripts/local-collector.mjs login xhs      同上，小红书
+//   node scripts/local-collector.mjs login heimao   同上，黑猫投诉（用微博账号扫码登录，不登录搜不了）
+//   node scripts/local-collector.mjs login ctrip    打开携程：可以登录携程账号（不登录也能看点评，登录后验证少些），
+//                                                  出现滑块验证时也用它打开浏览器手动完成
 //   node scripts/local-collector.mjs run            立即跑一轮
 //   node scripts/local-collector.mjs serve          常驻运行，每 INTERVAL_HOURS 小时一轮；每 10 分钟发一次心跳，
 //                                                  离线或平台登录失效时舆情系统会推送预警
@@ -18,14 +23,17 @@
 //   INTERVAL_HOURS  serve 模式的间隔，默认 5
 //   PER_QUERY       每个搜索词最多取多少条，默认 20
 //   DETAIL_PER_QUERY 开启「带回热门评论」时，每个搜索词最多打开几条新内容的详情页，默认 5
+//   REVIEW_PAGES    携程景点页每轮最多读几页点评（每页约 10 条，读到已经入库的就停），默认 3
+//   DEBUG_DIR       设置后把读到的黑猫投诉、携程数据存进这个目录（页面改版、读不到数据时发给开发人员排查）
 //
-// 排序（最新 / 综合）、只要多少天内发布的、要不要带回热门评论，在舆情系统「信息源 → 抖音 / 小红书」里设置，
-// 随任务下发，不用改这个脚本。
-// 采集方式：打开平台自己的搜索页，读取页面自己加载的搜索结果数据（签名由页面脚本自己计算，不做任何破解），
-// 读不到时退回读取页面上的卡片。每次搜索之间随机等待 10–25 秒，遇到登录失效或验证码就停止该平台本轮的采集。
+// 排序、时间范围、要不要带回热门评论、携程是否只要中差评，在舆情系统「信息源」里对应的源设置，随任务下发，不用改这个脚本。
+// 采集方式：打开平台自己的页面，读取页面自己加载的数据（签名由页面脚本自己计算，不做任何破解），
+// 读不到时退回读取页面上的卡片。每次之间随机等待 10–25 秒，遇到登录失效或验证码就停止该平台本轮的采集。
 // 请遵守各平台的用户协议并保持低频；采集量大或要求稳定时，请改用正规的数据服务接口。
 
 import { chromium } from "playwright";
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,11 +52,14 @@ const HEADLESS = process.env.HEADLESS === "1";
 const INTERVAL_HOURS = Math.max(Number(process.env.INTERVAL_HOURS || 5), 1);
 const PER_QUERY = Math.min(Math.max(Number(process.env.PER_QUERY || 20), 5), 50);
 const DETAIL_PER_QUERY = Math.min(Math.max(Number(process.env.DETAIL_PER_QUERY || 5), 0), 20);
+const REVIEW_PAGES = Math.min(Math.max(Math.round(Number(process.env.REVIEW_PAGES || 3)) || 3, 1), 10);
+const DEBUG_DIR = process.env.DEBUG_DIR || "";
 const HEARTBEAT_MINUTES = 10;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const jitter = (min, max) => sleep(min + Math.random() * (max - min));
 const log = (...args) => console.log(new Date().toLocaleString("zh-CN", { hour12: false }), ...args);
+const pad2 = (n) => String(n).padStart(2, "0");
 
 /** 「1.2万」「3456」「10w+」→ 数字 */
 export function parseCount(v) {
@@ -65,6 +76,135 @@ function firstSentence(text, max = 100) {
   const t = String(text || "").replace(/\s+/g, " ").trim();
   const cut = t.split(/[。！!？?\n]/)[0] || t;
   return (cut.length >= 6 ? cut : t).slice(0, max);
+}
+
+/**
+ * 各种时间写法 → ISO 时间：秒或毫秒时间戳、「/Date(1733369400000+0800)/」、「2026-12-05 10:30」「2026年12月5日」、
+ * 「3 小时前」「昨天 10:30」「12-05」。没写时区的按北京时间；认不出返回 null。
+ */
+function parseTime(v, now = Date.now()) {
+  if (v === null || v === undefined || v === "") return null;
+  if (typeof v === "number") return Number.isFinite(v) && v > 0 ? new Date(v < 1e12 ? v * 1000 : v).toISOString() : null;
+  const s = String(v).trim();
+  let m = /\/Date\((\d+)(?:[+-]\d{4})?\)\//.exec(s);
+  if (m) return new Date(Number(m[1])).toISOString();
+  if (/^(\d{10}|\d{13})$/.test(s)) return parseTime(Number(s), now);
+  const at = (y, mo, d, h = 0, mi = 0) => {
+    const t = Date.parse(`${y}-${pad2(mo)}-${pad2(d)}T${pad2(h)}:${pad2(mi)}:00+08:00`);
+    return Number.isNaN(t) ? null : t;
+  };
+  const iso = (t) => (t === null ? null : new Date(t).toISOString());
+  m = /(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?(?:\s*(\d{1,2}):(\d{2}))?/.exec(s);
+  if (m) return iso(at(m[1], m[2], m[3], m[4] ?? 0, m[5] ?? 0));
+  if (/^刚刚/.test(s)) return new Date(now).toISOString();
+  m = /(\d+)\s*(秒|分钟|小时|天)前/.exec(s);
+  if (m) return new Date(now - Number(m[1]) * { 秒: 1000, 分钟: 60_000, 小时: 3_600_000, 天: 86_400_000 }[m[2]]).toISOString();
+  // 北京时间的今天
+  const bj = new Date(now + 8 * 3_600_000);
+  const [ty, tm, td] = [bj.getUTCFullYear(), bj.getUTCMonth() + 1, bj.getUTCDate()];
+  m = /(今天|昨天|前天)\s*(?:(\d{1,2}):(\d{2}))?/.exec(s);
+  if (m) {
+    const t = at(ty, tm, td, m[2] ?? 0, m[3] ?? 0);
+    return iso(t === null ? null : t - { 今天: 0, 昨天: 1, 前天: 2 }[m[1]] * 86_400_000);
+  }
+  // 「12-05」「12月5日 10:30」：今年的；算出来在将来就是去年的
+  m = /^(\d{1,2})\s*[-/月]\s*(\d{1,2})\s*日?(?:\s*(\d{1,2}):(\d{2}))?$/.exec(s);
+  if (m) {
+    let t = at(ty, m[1], m[2], m[3] ?? 0, m[4] ?? 0);
+    if (t !== null && t > now + 86_400_000) t = at(ty - 1, m[1], m[2], m[3] ?? 0, m[4] ?? 0);
+    return iso(t);
+  }
+  return null;
+}
+
+/** 去掉 HTML 标签（黑猫投诉的标题里有给关键词上色的 <span>）、实体和多余空白 */
+function stripTags(v) {
+  if (v === null || v === undefined) return "";
+  return String(v)
+    .replace(/<[^>]*>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** JSON 或 JSONP（jQuery123({...})）→ 对象；解析不了返回 null */
+function parseLooseJson(text) {
+  const t = String(text ?? "").trim();
+  if (!t) return null;
+  try {
+    return JSON.parse(t);
+  } catch {
+    /* 可能是 JSONP */
+  }
+  const m = /^[\w$.]+\s*\(([\s\S]*)\)\s*;?$/.exec(t);
+  if (!m) return null;
+  try {
+    return JSON.parse(m[1]);
+  } catch {
+    return null;
+  }
+}
+
+/** 在 JSON 里找第一层满足条件的对象数组（不依赖具体路径：接口改版换了层级也找得到） */
+function findList(json, accept, depth = 0, out = []) {
+  if (!json || typeof json !== "object" || depth > 8) return out;
+  if (Array.isArray(json)) {
+    const hits = json.filter(accept);
+    if (hits.length) {
+      out.push(...hits);
+      return out;
+    }
+  }
+  for (const v of Object.values(json)) findList(v, accept, depth + 1, out);
+  return out;
+}
+
+/** 等到条件成立，最多等 timeoutMs */
+async function waitUntil(fn, timeoutMs, stepMs = 300) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (fn()) return true;
+    await sleep(stepMs);
+  }
+  return fn();
+}
+
+function blockedError(reason) {
+  return Object.assign(new Error(reason), { blocked: true });
+}
+
+/** 依次试几个选择器，点第一个看得见的；都没有返回 false */
+async function clickFirst(page, selectors) {
+  for (const sel of selectors) {
+    const loc = page.locator(sel).first();
+    try {
+      if (!(await loc.isVisible())) continue;
+      await loc.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => undefined);
+      await loc.click({ timeout: 3000 });
+      return true;
+    } catch {
+      /* 试下一个 */
+    }
+  }
+  return false;
+}
+
+let dumpCount = 0;
+/** DEBUG_DIR 设置时，把读到的平台数据存下来，页面改版、读不到数据时发给开发人员排查 */
+function dumpDebug(site, url, data) {
+  if (!DEBUG_DIR || data === null || dumpCount >= 200) return;
+  try {
+    mkdirSync(DEBUG_DIR, { recursive: true });
+    dumpCount += 1;
+    writeFileSync(join(DEBUG_DIR, `${site}-${Date.now()}-${dumpCount}.json`), JSON.stringify({ url, data }, null, 1).slice(0, 500_000));
+  } catch {
+    /* 存不了就算了 */
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -121,6 +261,17 @@ async function push(task, query, items) {
   }
 }
 
+/** 这些内容里有没有还没入库的（查询失败时当作有） */
+async function anyUnseen(items) {
+  if (!items.length) return true;
+  try {
+    const r = await call("/open/v1/collector/unseen", { method: "POST", body: JSON.stringify({ urls: items.map((it) => it.url).slice(0, 200) }) });
+    return (r?.data?.unseen ?? []).length > 0;
+  } catch {
+    return true;
+  }
+}
+
 /* ------------------------------------------------------------------ *
  * 浏览器
  * ------------------------------------------------------------------ */
@@ -136,17 +287,23 @@ async function openContext(headless) {
   });
 }
 
-/** 搜索页上出现了登录框或验证码 */
+/** 页面上出现了登录框或验证码 */
 async function blockedReason(page, site) {
+  const url = page.url();
+  if (site === "ctrip" && /^https?:\/\/[^/]*verify\.ctrip\.com/i.test(url)) return "出现验证码";
+  if (site === "heimao" && /^https?:\/\/(passport\.weibo\.(com|cn)|login\.sina\.com\.cn|passport\.sina\.(com\.)?cn)/i.test(url)) return "登录已失效";
   const text = await page.evaluate(() => (document.body?.innerText || "").slice(0, 5000)).catch(() => "");
+  // 点评、投诉里常有「验证码」这类字眼（「取票要验证码」「收不到验证码」）：这两个平台只在页面很短（验证页、登录页）时按文字判断
+  if ((site === "ctrip" || site === "heimao") && text.length > 1500) return null;
   if (/验证码|拖动滑块|请完成下列验证|安全验证|captcha/i.test(text)) return "出现验证码";
   if (site === "xhs" && /登录后查看搜索结果/.test(text)) return "登录已失效";
   if (site === "douyin" && /登录后即可|扫码登录|请先登录/.test(text) && !/搜索结果/.test(text)) return "登录已失效";
+  if (site === "heimao" && /扫码登录|账号登录|请先登录/.test(text)) return "登录已失效";
   return null;
 }
 
 /* ------------------------------------------------------------------ *
- * 搜索方式（舆情系统随任务下发；旧版系统没有，按默认）
+ * 采集方式（舆情系统随任务下发；旧版系统没有，按默认）
  * ------------------------------------------------------------------ */
 
 const DEFAULT_OPTIONS = { sort: "latest", within: 7, comments: 0 };
@@ -154,7 +311,13 @@ const DEFAULT_OPTIONS = { sort: "latest", within: 7, comments: 0 };
 function taskOptions(task) {
   const o = task?.options || {};
   const within = [0, 1, 7, 180].includes(Number(o.within)) ? Number(o.within) : DEFAULT_OPTIONS.within;
-  return { sort: o.sort === "general" ? "general" : "latest", within, comments: Math.min(Math.max(Math.round(Number(o.comments)) || 0, 0), 20) };
+  return {
+    sort: o.sort === "general" ? "general" : "latest",
+    within,
+    comments: Math.min(Math.max(Math.round(Number(o.comments)) || 0, 0), 20),
+    // 携程：只要中差评
+    ...(o.lowOnly === true ? { lowOnly: true } : {}),
+  };
 }
 
 /** 平台的时间筛选不一定生效（排序选了综合时也会混进老内容），按发布时间再筛一遍；没有发布时间的保留 */
@@ -162,6 +325,11 @@ function withinWindow(items, within, now = Date.now()) {
   if (!within) return items;
   const since = now - within * 86_400_000;
   return items.filter((it) => !it.publishedAt || Date.parse(it.publishedAt) >= since);
+}
+
+/** 只要中差评：去掉 4 分及以上的；没有打分的保留（交给 AI 判断） */
+function lowOnlyFilter(items, lowOnly) {
+  return lowOnly ? items.filter((it) => !(it.metrics?.rating > 3)) : items;
 }
 
 /* ------------------------------------------------------------------ *
@@ -219,7 +387,7 @@ async function searchDouyin(page, query, opts = DEFAULT_OPTIONS) {
     await page.goto(douyinSearchUrl(query, opts), { waitUntil: "domcontentloaded", timeout: 45_000 });
     await jitter(4000, 6000);
     const blocked = await blockedReason(page, "douyin");
-    if (blocked) throw Object.assign(new Error(blocked), { blocked: true });
+    if (blocked) throw blockedError(blocked);
     for (let i = 0; i < 4 && found.size < PER_QUERY; i += 1) {
       await page.mouse.wheel(0, 1600 + Math.random() * 600);
       await jitter(1500, 2800);
@@ -283,7 +451,7 @@ async function searchXhs(page, query, opts = DEFAULT_OPTIONS) {
     await page.goto(`https://www.xiaohongshu.com/search_result?keyword=${encodeURIComponent(query)}&source=web_search_result_notes`, { waitUntil: "domcontentloaded", timeout: 45_000 });
     await jitter(3500, 5500);
     const blocked = await blockedReason(page, "xhs");
-    if (blocked) throw Object.assign(new Error(blocked), { blocked: true });
+    if (blocked) throw blockedError(blocked);
     // 切到「最新」排序（找不到就保持默认）
     if (opts.sort === "latest") {
       await page.locator("text=最新").first().click({ timeout: 2500 }).catch(() => undefined);
@@ -322,7 +490,333 @@ async function searchXhs(page, query, opts = DEFAULT_OPTIONS) {
   return [...found.values()].slice(0, PER_QUERY);
 }
 
-const SEARCH = { douyin: searchDouyin, xhs: searchXhs };
+/* ------------------------------------------------------------------ *
+ * 黑猫投诉：要登录（微博账号）才能搜。读搜索页自己加载的结果，读不到时退回读页面上的投诉卡片
+ * ------------------------------------------------------------------ */
+
+/** 搜索页：t=1 搜投诉 */
+function heimaoSearchUrl(query) {
+  return `https://tousu.sina.com.cn/index/search/?keywords=${encodeURIComponent(query)}&t=1`;
+}
+
+/** 「//tousu.sina.com.cn/complaint/view/17…/」→ 完整的 https 链接；只有编号时拼出来 */
+function heimaoUrl(url, sn) {
+  const s = String(url ?? "").trim();
+  if (s.startsWith("//")) return `https:${s}`;
+  if (/^https?:\/\//i.test(s)) return s.replace(/^http:/i, "https:");
+  if (s.startsWith("/")) return `https://tousu.sina.com.cn${s}`;
+  return /^\d{6,}$/.test(String(sn ?? "")) ? `https://tousu.sina.com.cn/complaint/view/${sn}/` : null;
+}
+
+const COMPLAINT_URL = /^https:\/\/tousu\.sina\.com\.cn\/complaint\/view\/\d+/;
+
+/** 投诉对象、诉求、金额、进度拼在摘要前面：AI 研判和列表里一眼能看到告的是谁、要什么 */
+function complaintFacts(pairs) {
+  return pairs
+    .map(([k, v]) => [k, stripTags(v)])
+    .filter(([, v]) => v)
+    .map(([k, v]) => `${k}：${v}`)
+    .join("；");
+}
+
+/** 接口返回里的一条投诉：{ main: { title, summary, url, sn, timestamp, cotitle, appeal, cost, status }, author: { title } } */
+function mapComplaint(entry) {
+  const m = entry?.main && typeof entry.main === "object" ? entry.main : null;
+  if (!m) return null;
+  const url = heimaoUrl(m.url, m.sn);
+  const title = stripTags(m.title);
+  if (!url || !COMPLAINT_URL.test(url) || !title) return null;
+  const cost = stripTags(m.cost);
+  const facts = complaintFacts([
+    ["投诉对象", m.cotitle ?? m.co_title ?? m.company_name],
+    ["诉求", m.appeal],
+    // 纯数字补上「元」，0 元就不写了
+    ["涉诉金额", /^\d+(\.\d+)?$/.test(cost) ? (Number(cost) > 0 ? `${cost} 元` : null) : cost],
+    // 进度是文字时才带上（有的接口给的是数字代码）
+    ["进度", typeof m.status === "string" && !/^\d+$/.test(m.status.trim()) ? m.status : null],
+  ]);
+  const text = stripTags(m.summary ?? m.content);
+  return {
+    url,
+    title: title.slice(0, 120),
+    summary: [facts, text].filter(Boolean).join("\n").slice(0, 1000) || null,
+    author: stripTags(entry.author?.title ?? entry.author?.nickname ?? entry.author?.name) || null,
+    siteName: "黑猫投诉",
+    publishedAt: parseTime(m.timestamp ?? m.created_at ?? m.time),
+    platform: "complaint",
+    raw: { sn: m.sn ? String(m.sn) : null },
+  };
+}
+
+/** 接口返回里的投诉列表（搜索接口、商家投诉接口的层级不一样，按形状找） */
+function complaintsFromJson(json) {
+  const isComplaint = (x) => Boolean(x && typeof x === "object" && x.main && typeof x.main === "object" && x.main.title && (x.main.url || x.main.sn));
+  return findList(json, isComplaint).map(mapComplaint).filter(Boolean);
+}
+
+/** 页面上的一张投诉卡片：指向 /complaint/view/ 的链接里有标题、摘要、作者、时间和「[投诉对象]…」「[投诉要求]…」 */
+function complaintFromCard(c, now = Date.now()) {
+  const url = heimaoUrl(c?.url);
+  const title = stripTags(c?.title);
+  if (!url || !COMPLAINT_URL.test(url) || !title) return null;
+  const facts = (c.facts || [])
+    .map((f) => stripTags(f).replace(/^\[([^\]]{2,8})\]\s*/, "$1：").replace(/^投诉要求：/, "诉求："))
+    .filter((f) => /^[^：]{2,8}：./.test(f))
+    .join("；");
+  return {
+    url,
+    title: title.slice(0, 120),
+    summary: [facts, stripTags(c.summary)].filter(Boolean).join("\n").slice(0, 1000) || null,
+    author: stripTags(c.author) || null,
+    siteName: "黑猫投诉",
+    publishedAt: parseTime(c.time, now),
+    platform: "complaint",
+  };
+}
+
+const sameQuery = (a, b) => String(a ?? "").replace(/\s+/g, " ").trim() === String(b ?? "").replace(/\s+/g, " ").trim();
+
+async function searchHeimao(page, query) {
+  const found = new Map();
+  const onResponse = async (res) => {
+    const u = res.url();
+    if (!/^https?:\/\/tousu\.sina\.com\.cn\/api\//.test(u)) return;
+    // 只要这次搜索的结果：侧栏「热门投诉」之类的接口不带搜索词，里面的投诉和项目无关
+    let kw = null;
+    try {
+      kw = new URL(u).searchParams.get("keywords");
+    } catch {
+      /* 忽略 */
+    }
+    if (!sameQuery(kw, query)) return;
+    try {
+      const data = parseLooseJson(await res.text());
+      dumpDebug("heimao", u, data);
+      for (const it of complaintsFromJson(data)) if (!found.has(it.url)) found.set(it.url, it);
+    } catch {
+      /* 已释放的响应 */
+    }
+  };
+  page.on("response", onResponse);
+  try {
+    await page.goto(heimaoSearchUrl(query), { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await jitter(3500, 5500);
+    const blocked = await blockedReason(page, "heimao");
+    if (blocked) throw blockedError(blocked);
+    await waitUntil(() => found.size > 0, 6000);
+    await page.mouse.wheel(0, 1400 + Math.random() * 400);
+    await jitter(1500, 2500);
+    // 第一页满了再看一页（第一页不满说明没有更多了）
+    if (found.size >= 10 && found.size < PER_QUERY) {
+      const n = found.size;
+      if (await clickFirst(page, ["text=下一页", "a.next", ".pagination .next"])) await waitUntil(() => found.size > n, 6000);
+    }
+    if (!found.size) {
+      // 退回读页面上的投诉卡片；跳过隐藏的（页面里有给搜索引擎看的「最新投诉」列表，和这次搜索无关）
+      const cards = await page.evaluate(() =>
+        Array.from(document.querySelectorAll('a[href*="/complaint/view/"]'))
+          .filter((a) => a.offsetParent !== null && !a.closest(".seo_data_list"))
+          .map((a) => {
+            const q = (sel) => (a.querySelector(sel)?.textContent || "").trim();
+            return {
+              url: a.getAttribute("href") || "",
+              title: q("h1, h2, h3, .title") || (a.textContent || "").trim().split("\n")[0],
+              summary: q("p"),
+              author: q(".name"),
+              time: q(".time"),
+              facts: Array.from(a.querySelectorAll("li")).map((li) => (li.textContent || "").trim()),
+            };
+          }),
+      );
+      // 卡片里至少要出现一个搜索词，免得把推荐位上的投诉当成搜索结果
+      const words = query.split(/\s+/).filter(Boolean);
+      for (const c of cards) {
+        const it = complaintFromCard(c);
+        if (!it || found.has(it.url)) continue;
+        if (!words.some((w) => `${it.title} ${it.summary ?? ""}`.includes(w))) continue;
+        found.set(it.url, it);
+      }
+    }
+  } finally {
+    page.off("response", onResponse);
+  }
+  return [...found.values()].slice(0, PER_QUERY);
+}
+
+const SEARCH = { douyin: searchDouyin, xhs: searchXhs, heimao: searchHeimao };
+
+/* ------------------------------------------------------------------ *
+ * 携程点评：打开项目里填的景点页，切到「时间排序」，读页面自己加载的点评；往后翻几页，读到已经入库的就停
+ * ------------------------------------------------------------------ */
+
+/** 一条点评的链接：景点页 + commentId（打开就是景点页；携程没有单条点评的公开页面），用来去重 */
+function ctripReviewUrl(pageUrl, id) {
+  return `${String(pageUrl).split(/[?#]/)[0]}?commentId=${encodeURIComponent(String(id))}`;
+}
+
+const TEXT_KEYS = ["content", "commentContent", "commentText", "text"];
+const ID_KEYS = ["commentId", "commentID", "id"];
+const SCORE_KEYS = ["score", "commentScore", "rating", "star", "totalScore", "userScore"];
+const TIME_KEYS = ["publishTime", "commentTime", "createTime", "publishDate", "createDate", "submitTime"];
+
+function pick(o, keys) {
+  for (const k of keys) {
+    const v = o?.[k];
+    if (v !== undefined && v !== null && v !== "") return v;
+  }
+  return undefined;
+}
+
+/** 像一条点评：有正文、有编号，还有打分或时间 */
+function isReviewLike(o) {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return false;
+  const text = pick(o, TEXT_KEYS);
+  return typeof text === "string" && text.trim().length >= 2 && pick(o, ID_KEYS) !== undefined && (pick(o, SCORE_KEYS) !== undefined || pick(o, TIME_KEYS) !== undefined);
+}
+
+/** 1–5 分（可能有半分）；别的刻度认不出就不要 */
+function ratingOf(v) {
+  const n = typeof v === "number" ? v : Number.parseFloat(String(v ?? ""));
+  return Number.isFinite(n) && n > 0 && n <= 5 ? n : undefined;
+}
+
+/** 点评的打分和「有用」数，没有的不带 */
+function reviewMetrics(rating, likes) {
+  const out = {};
+  if (rating !== undefined) out.rating = rating;
+  if (Number.isFinite(likes) && likes > 0) out.likes = likes;
+  return out;
+}
+
+function mapCtripReview(c, pageUrl) {
+  const id = pick(c, ID_KEYS);
+  const text = String(pick(c, TEXT_KEYS) ?? "").replace(/\s+/g, " ").trim();
+  if (id === undefined || !text) return null;
+  const user = c.userInfo || c.user || {};
+  return {
+    url: ctripReviewUrl(pageUrl, id),
+    title: firstSentence(text, 60),
+    summary: text.slice(0, 1000),
+    content: text,
+    author: user.userNick || user.nickName || user.nickname || c.userNick || c.nickName || c.userName || null,
+    siteName: "携程",
+    publishedAt: parseTime(pick(c, TIME_KEYS)),
+    platform: "review",
+    metrics: reviewMetrics(ratingOf(pick(c, SCORE_KEYS)), Number(c.usefulCount ?? c.likeCount ?? c.praiseCount)),
+    raw: { commentId: String(id), ip: c.ipLocatedName || c.ipLocation || null },
+  };
+}
+
+function reviewsFromJson(json, pageUrl) {
+  return findList(json, isReviewLike).map((c) => mapCtripReview(c, pageUrl)).filter(Boolean);
+}
+
+/** 页面上的一条点评（接口读不到时用）：没有编号，用作者、时间和开头一段算一个 */
+function reviewFromCard(c, pageUrl, now = Date.now()) {
+  const text = String(c?.text ?? "").replace(/\s+/g, " ").trim();
+  if (!text) return null;
+  const id = `h${createHash("sha1").update(`${c.user ?? ""}|${c.time ?? ""}|${text.slice(0, 80)}`).digest("hex").slice(0, 16)}`;
+  return {
+    url: ctripReviewUrl(pageUrl, id),
+    title: firstSentence(text, 60),
+    summary: text.slice(0, 1000),
+    content: text,
+    author: String(c.user ?? "").trim() || null,
+    siteName: "携程",
+    publishedAt: parseTime(c.time, now),
+    platform: "review",
+    metrics: reviewMetrics(ratingOf((/(\d(?:\.\d)?)\s*分/.exec(String(c.score ?? "")) || [])[1])),
+  };
+}
+
+/** 景点名：页面标题「九寨沟风景区攻略,九寨沟风景区门票/游玩攻略/…【携程攻略】」或 h1 */
+function poiNameOf(h1, title) {
+  const h = String(h1 ?? "").replace(/\s+/g, " ").trim();
+  if (h && h.length <= 40) return h;
+  const t = String(title ?? "").split(/[,，【_|]/)[0].replace(/攻略$/, "").trim();
+  return t && t.length <= 40 ? t : null;
+}
+
+async function collectCtrip(page, pageUrl, opts = DEFAULT_OPTIONS) {
+  const batches = [];
+  const onResponse = async (res) => {
+    const u = res.url();
+    if (!/^https?:\/\/[^/]*\.ctrip\.com\/restapi\//i.test(u) || !/comment/i.test(u)) return;
+    try {
+      const data = parseLooseJson(await res.text());
+      dumpDebug("ctrip", u, data);
+      const list = reviewsFromJson(data, pageUrl);
+      if (list.length) batches.push(list);
+    } catch {
+      /* 已释放的响应 */
+    }
+  };
+  page.on("response", onResponse);
+  let name = null;
+  try {
+    await page.goto(pageUrl, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await jitter(4000, 6000);
+    const blocked = await blockedReason(page, "ctrip");
+    if (blocked) throw blockedError(blocked);
+    const head = await page.evaluate(() => ({ h1: document.querySelector("h1")?.textContent || "", title: document.title })).catch(() => ({}));
+    name = poiNameOf(head.h1, head.title);
+    // 滚到点评区，页面这时才去加载点评
+    const module = page.locator("#commentModule").first();
+    if (await module.count()) await module.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => undefined);
+    else await page.mouse.wheel(0, 2400);
+    await jitter(2500, 4000);
+    // 按时间排序（找不到就按页面默认的排序读，后面再按时间范围筛）
+    let n = batches.length;
+    const sorted = await clickFirst(page, ["#commentModule >> text=时间排序", "text=时间排序"]);
+    if (sorted) await waitUntil(() => batches.length > n, 8000);
+    else log(`  [ctrip] ${name ?? pageUrl}：页面上没找到「时间排序」，按默认排序读取`);
+    await jitter(1500, 3000);
+    // 往后翻页：这一页已经有时间范围以外的、或者要回传的全都入库过了，就不再翻
+    const since = opts.within ? Date.now() - opts.within * 86_400_000 : 0;
+    for (let i = 1; i < REVIEW_PAGES; i += 1) {
+      const last = batches.at(-1) ?? [];
+      if (!last.length) break;
+      if (since && last.some((it) => it.publishedAt && Date.parse(it.publishedAt) < since)) break;
+      const wanted = lowOnlyFilter(last, opts.lowOnly);
+      if (sorted && wanted.length && !(await anyUnseen(wanted))) break;
+      n = batches.length;
+      if (!(await clickFirst(page, ["#commentModule li.ant-pagination-next:not(.ant-pagination-disabled)", "#commentModule >> text=下一页"]))) break;
+      if (!(await waitUntil(() => batches.length > n, 8000))) break;
+      await jitter(3000, 6000);
+    }
+    // 只要中差评时再看一眼「差评」标签：最新的差评可能在翻过的几页以外
+    if (opts.lowOnly) {
+      n = batches.length;
+      if (await clickFirst(page, ["#commentModule >> text=/^差评\\s*[(（]?\\d*[)）]?$/"])) {
+        await waitUntil(() => batches.length > n, 8000);
+        await jitter(1500, 3000);
+      }
+    }
+    if (!batches.length) {
+      // 接口没读到：退回读页面上的点评
+      const cards = await page.evaluate(() => {
+        const root = document.querySelector("#commentModule") || document.body;
+        return Array.from(root.querySelectorAll(".commentDetail")).map((d) => {
+          let card = d.parentElement;
+          for (let i = 0; i < 4 && card && !card.querySelector(".commentTime"); i += 1) card = card.parentElement;
+          const q = (sel) => (card?.querySelector(sel)?.textContent || "").trim();
+          return { text: (d.textContent || "").trim(), time: q(".commentTime"), user: q(".userName") || q("[class*=userName]"), score: q(".averageScore") || q("[class*=score]") };
+        });
+      });
+      const list = cards.map((c) => reviewFromCard(c, pageUrl)).filter(Boolean);
+      if (list.length) batches.push(list);
+      else log(`  [ctrip] ${name ?? pageUrl}：没读到点评，页面可能改版了。设置 DEBUG_DIR=某个目录 再跑一轮，把目录里的文件发给开发人员`);
+    }
+  } finally {
+    page.off("response", onResponse);
+  }
+  const all = new Map();
+  for (const it of batches.flat()) if (!all.has(it.url)) all.set(it.url, it);
+  return { name, items: [...all.values()] };
+}
+
+/** 按页面采集的平台：打开项目里填的页面 */
+const PAGES = { ctrip: collectCtrip };
 
 /* ------------------------------------------------------------------ *
  * 热门评论：只给新内容打开详情页，读页面自己加载的评论（签名由页面脚本计算，不做任何破解）
@@ -369,7 +863,7 @@ async function fetchComments(page, site, item, limit) {
     await page.goto(item.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
     await jitter(4000, 6500);
     const blocked = await blockedReason(page, site);
-    if (blocked) throw Object.assign(new Error(blocked), { blocked: true });
+    if (blocked) throw blockedError(blocked);
     if (!got.length) {
       // 评论区在下面时滚一下，让页面去加载
       await page.mouse.wheel(0, 900);
@@ -409,28 +903,42 @@ async function addComments(page, site, items, limit) {
   }
   return null;
 }
-const HOME = { douyin: "https://www.douyin.com/", xhs: "https://www.xiaohongshu.com/explore" };
 
 /* ------------------------------------------------------------------ *
  * 命令
  * ------------------------------------------------------------------ */
 
+const SITES = {
+  douyin: { name: "抖音", home: "https://www.douyin.com/", tip: "请在窗口里扫码登录抖音" },
+  xhs: { name: "小红书", home: "https://www.xiaohongshu.com/explore", tip: "请在窗口里扫码登录小红书" },
+  heimao: { name: "黑猫投诉", home: heimaoSearchUrl("景区"), tip: "黑猫投诉要用微博账号登录：请在窗口里扫码登录微博，回到黑猫投诉的搜索页就好" },
+  ctrip: { name: "携程", home: "https://you.ctrip.com/", tip: "可以在窗口里登录携程账号（不登录也能看点评，登录后验证少一些）；出现滑块验证就在窗口里拖一下" },
+};
+
 async function login(site) {
-  if (!HOME[site]) throw new Error("用法：node scripts/local-collector.mjs login douyin|xhs");
-  log(`打开浏览器，请在窗口里扫码登录${site === "xhs" ? "小红书" : "抖音"}。登录完成后关闭浏览器窗口即可。`);
+  const s = SITES[site];
+  if (!s) throw new Error(`用法：node scripts/local-collector.mjs login ${Object.keys(SITES).join("|")}`);
+  log(`打开浏览器（${s.name}）。${s.tip}。完成后关闭浏览器窗口即可。`);
   const ctx = await openContext(false);
   const page = ctx.pages()[0] || (await ctx.newPage());
-  await page.goto(HOME[site], { waitUntil: "domcontentloaded" });
+  await page.goto(s.home, { waitUntil: "domcontentloaded" });
   await new Promise((resolve) => ctx.on("close", resolve));
   log("浏览器已关闭，登录状态已保存在", PROFILE_DIR);
+}
+
+/** 一个任务要做的几件事：搜索型平台是一个个搜索词，携程是一个个景点页 */
+function taskUnits(task) {
+  if (PAGES[task.site]) return (Array.isArray(task.pages) ? task.pages : []).filter((u) => typeof u === "string").map((page) => ({ page }));
+  if (SEARCH[task.site]) return (Array.isArray(task.queries) ? task.queries : []).map((query) => ({ query }));
+  return [];
 }
 
 async function runOnce() {
   if (!SERVER || !API_KEY) throw new Error("请设置环境变量 SERVER_URL 和 API_KEY（可以写在项目根目录的 .env.collector 里）");
   const { data: tasks } = await call("/open/v1/collector/tasks");
-  const supported = tasks.filter((t) => SEARCH[t.site]);
+  const supported = tasks.filter((t) => taskUnits(t).length);
   if (!supported.length) {
-    log("没有需要采集的任务（项目里关掉了抖音、小红书，或者还没有项目）");
+    log("没有需要采集的任务（项目里关掉了这些平台、没填携程景点页，或者还没有项目）");
     return;
   }
   log(`本轮任务：${supported.length} 个（${[...new Set(supported.map((t) => t.projectName))].join("、")}）`);
@@ -440,24 +948,35 @@ async function runOnce() {
   const summary = { searches: 0, items: 0, inserted: 0, matched: 0, failed: 0 };
   try {
     for (const task of supported) {
-      for (const query of task.queries) {
+      const opts = taskOptions(task);
+      for (const unit of taskUnits(task)) {
         if (stopped.has(task.site)) break;
+        let label = unit.page ?? `「${unit.query}」`;
         try {
-          const opts = taskOptions(task);
-          const items = withinWindow(await SEARCH[task.site](page, query, opts), opts.within);
-          const blockedAt = opts.comments > 0 ? await addComments(page, task.site, items, opts.comments) : null;
+          let items;
+          let query = unit.query ?? null;
+          let blockedAt = null;
+          if (unit.page) {
+            const r = await PAGES[task.site](page, unit.page, opts);
+            items = withinWindow(lowOnlyFilter(r.items, opts.lowOnly), opts.within);
+            query = r.name ? r.name.slice(0, 60) : null;
+            if (r.name) label = `「${r.name}」景点页`;
+          } else {
+            items = withinWindow(await SEARCH[task.site](page, unit.query, opts), opts.within);
+            blockedAt = opts.comments > 0 && COMMENT_API[task.site] ? await addComments(page, task.site, items, opts.comments) : null;
+          }
           siteStatus[task.site] = { ok: true, error: null, at: new Date().toISOString() };
           const r = await push(task, query, items);
           summary.searches += 1;
           summary.items += items.length;
           summary.inserted += r?.inserted ?? 0;
           summary.matched += r?.matched ?? 0;
-          log(`[${task.site}] ${task.projectName}「${query}」抓到 ${items.length} 条，新增 ${r?.inserted ?? 0}，命中 ${r?.matched ?? 0}`);
+          log(`[${task.site}] ${task.projectName} ${label} 抓到 ${items.length} 条，新增 ${r?.inserted ?? 0}，命中 ${r?.matched ?? 0}`);
           // 打开详情页时遇到验证或登录失效：搜到的已经回传了，再按拦截处理（本轮停止这个平台）
-          if (blockedAt) throw Object.assign(new Error(blockedAt), { blocked: true });
+          if (blockedAt) throw blockedError(blockedAt);
         } catch (err) {
           summary.failed += 1;
-          log(`[${task.site}] ${task.projectName}「${query}」失败：${err.message}`);
+          log(`[${task.site}] ${task.projectName} ${label} 失败：${err.message}`);
           if (err.blocked) {
             stopped.add(task.site);
             siteStatus[task.site] = { ok: false, error: err.message, at: new Date().toISOString() };
@@ -471,7 +990,7 @@ async function runOnce() {
   } finally {
     await ctx.close().catch(() => undefined);
   }
-  log(`本轮结束：搜索 ${summary.searches} 次，抓到 ${summary.items} 条，新增 ${summary.inserted}，命中项目 ${summary.matched}，失败 ${summary.failed}`);
+  log(`本轮结束：搜索或打开页面 ${summary.searches} 次，抓到 ${summary.items} 条，新增 ${summary.inserted}，命中项目 ${summary.matched}，失败 ${summary.failed}`);
   await heartbeat();
 }
 
@@ -496,7 +1015,7 @@ const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.arg
 if (isMain) {
   const job = cmd === "login" ? login(arg) : cmd === "run" ? runOnce() : cmd === "serve" ? serve() : null;
   if (!job) {
-    console.log("用法：node scripts/local-collector.mjs login douyin|xhs | run | serve");
+    console.log(`用法：node scripts/local-collector.mjs login ${Object.keys(SITES).join("|")} | run | serve`);
     process.exit(1);
   }
   job.catch((err) => {
@@ -505,4 +1024,31 @@ if (isMain) {
   });
 }
 
-export const __test = { mapAweme, awemesFromJson, mapNote, firstSentence, taskOptions, withinWindow, douyinSearchUrl, douyinComments, xhsComments, topComments };
+export const __test = {
+  mapAweme,
+  awemesFromJson,
+  mapNote,
+  firstSentence,
+  taskOptions,
+  withinWindow,
+  douyinSearchUrl,
+  douyinComments,
+  xhsComments,
+  topComments,
+  parseTime,
+  stripTags,
+  parseLooseJson,
+  lowOnlyFilter,
+  taskUnits,
+  heimaoSearchUrl,
+  heimaoUrl,
+  complaintsFromJson,
+  complaintFromCard,
+  ctripReviewUrl,
+  reviewsFromJson,
+  reviewFromCard,
+  poiNameOf,
+  // 浏览器里的流程（测试时用本地模拟页面跑）
+  searchHeimao,
+  collectCtrip,
+};

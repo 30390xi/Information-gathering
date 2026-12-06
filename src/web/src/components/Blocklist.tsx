@@ -126,7 +126,7 @@ export function BlocklistEditor({ value, onChange, scope }: { value: Blocklist; 
   );
 }
 
-/** 微博、抖音、小红书、视频平台上的内容只能按作者屏蔽：屏蔽域名会把整个平台拦掉 */
+/** 微博、抖音、小红书、视频、点评、投诉平台上的内容只能按作者屏蔽：屏蔽域名会把整个平台拦掉 */
 export function canBlockDomain(platform: Platform): boolean {
   return platform === "news" || platform === "web" || platform === "forum" || platform === "other";
 }

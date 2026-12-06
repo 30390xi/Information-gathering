@@ -49,6 +49,8 @@ export function platformOfUrl(url: string): Platform {
   if (/(^|\.)xiaohongshu\.com$/.test(host) || /(^|\.)xhslink\.com$/.test(host)) return "xhs";
   if (/(^|\.)(bilibili\.com|b23\.tv|ixigua\.com|kuaishou\.com|youku\.com)$/.test(host)) return "video";
   if (/(^|\.)(tieba\.baidu\.com|zhihu\.com|douban\.com|mafengwo\.cn|tianya\.cn)$/.test(host)) return "forum";
+  // 投诉、问政平台：黑猫投诉、人民网领导留言板
+  if (host === "tousu.sina.com.cn" || host === "tousu.sina.cn" || host === "liuyan.people.com.cn") return "complaint";
   return "news";
 }
 

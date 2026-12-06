@@ -13,13 +13,14 @@ import { cookieStatus, getAlertRules, getBriefSchedule } from "../settings.ts";
 import { collectorStatus, isCollectorSource, listSources } from "../collect/sources.ts";
 import { alertChannels, pushToAlertChannels, type Message } from "../brief/push.ts";
 import type { AlertKind, AlertLevel, AlertRules, AlertView, AlertsResponse, BriefPushResult } from "../../shared/types.ts";
+import { COLLECTOR_SITE_LABEL } from "../../shared/types.ts";
 
 /** quiet：被更大的问题盖住了（例如采集器离线时平台状态无从得知）——已有的预警保持原样，不新开、不推送、也不算恢复 */
 export type Problem = { kind: AlertKind; target: string; level: AlertLevel; title: string; detail: string; quiet?: boolean };
 
 /** 旧版采集器没有心跳，约 5 小时取一次任务：超过这么久没连接才算离线 */
 const LEGACY_COLLECTOR_HOURS = 12;
-const SITE_TEXT: Record<string, string> = { douyin: "抖音", xhs: "小红书" };
+const SITE_TEXT: Record<string, string> = COLLECTOR_SITE_LABEL;
 
 type AlertRow = {
   id: number;

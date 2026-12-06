@@ -119,12 +119,14 @@ test("开放接口：密钥鉴权、权限、项目范围、推送与增量同�
   assert.equal((await call("GET", "/open/v1/openapi.json")).status, 200, "接口文档不需要密钥");
 });
 
-test("本机采集器任务：按项目与本机源（抖音/小红书）列出搜索词", async () => {
+test("本机采集器任务：按项目与本机源（抖音/小红书/黑猫投诉）列出搜索词；没填携程景点页就没有携程任务", async () => {
   await call("POST", "/api/projects", { body: { name: "九寨沟", keywords: ["九寨沟", "九寨沟+门票"], excludedSourceIds: ["xhs"] } });
   const key = (await call("POST", "/api/apikeys", { body: { name: "采集器", scopes: ["ingest"] } })).json.key as string;
-  const tasks = (await call("GET", "/open/v1/collector/tasks", { headers: { authorization: `Bearer ${key}` } })).json.data as { site: string; queries: string[] }[];
-  assert.deepEqual(tasks.map((t) => t.site), ["douyin"]);
+  const tasks = (await call("GET", "/open/v1/collector/tasks", { headers: { authorization: `Bearer ${key}` } })).json.data as { site: string; queries: string[]; options: { within: number } }[];
+  assert.deepEqual(tasks.map((t) => t.site), ["douyin", "heimao"]);
   assert.deepEqual(tasks[0]!.queries, ["九寨沟", "九寨沟 门票"]);
+  assert.deepEqual(tasks[1]!.queries, ["九寨沟", "九寨沟 门票"]);
+  assert.equal(tasks[1]!.options.within, 180, "投诉默认看半年内的");
   const sources = (await call("GET", "/api/sources")).json as unknown as { id: string; available: boolean }[];
   assert.equal(sources.find((s) => s.id === "douyin")?.available, true, "采集器拉过任务即视为在线");
 });

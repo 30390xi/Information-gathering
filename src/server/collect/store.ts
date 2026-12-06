@@ -114,8 +114,8 @@ export function insertItemWithoutUrl(raw: Omit<RawItem, "url">, source: { id: st
   return getItemWithContent(id)!;
 }
 
-/** 不需要再抓详情页的平台（内容就在搜索结果里） */
-const NO_FETCH_PLATFORMS = new Set<Platform>(["weibo", "douyin", "xhs", "video"]);
+/** 不需要再抓详情页的平台：内容就在搜索结果里（点评），或者服务器打不开详情页（投诉要登录） */
+export const NO_FETCH_PLATFORMS = new Set<Platform>(["weibo", "douyin", "xhs", "video", "review", "complaint"]);
 
 /** 微信公众号文章（mp.weixin.qq.com） */
 export function isWechatArticle(url: string): boolean {
@@ -142,6 +142,9 @@ function cleanMetrics(m: Metrics | undefined): Metrics {
     const v = m[k];
     if (typeof v === "number" && Number.isFinite(v) && v >= 0) out[k] = Math.round(v);
   }
+  // 点评的游客打分：1–5，可能有半分
+  const r = m.rating;
+  if (typeof r === "number" && Number.isFinite(r) && r > 0 && r <= 5) out.rating = Math.round(r * 10) / 10;
   return out;
 }
 
@@ -197,7 +200,8 @@ export function upsertItem(raw: RawItem, source: { id: string; platform: Platfor
          first_seen_at, last_seen_at, title_fp, metrics, image_url, run_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       url, key, title, summary, contentStatus, cleanText(raw.author ?? "", 80) || null,
-      cleanText(raw.siteName ?? "", 60) || null, platform, source.id, publishedAt, now, now, titleFingerprint(title),
+      // 点评的标题是点评开头一句，不同游客常常写得一样（「风景很美，值得一去」），不参与转载折叠
+      cleanText(raw.siteName ?? "", 60) || null, platform, source.id, publishedAt, now, now, platform === "review" ? "" : titleFingerprint(title),
       JSON.stringify(metrics), sanitizeImageUrl(raw.imageUrl), runId,
     );
     const body = contentStatus === "ok" ? content : "";
@@ -214,7 +218,7 @@ export function queueContentFetch(item: ItemRow): void {
   if (item.content_status === "none") run("UPDATE items SET content_status = 'pending' WHERE id = ? AND content_status = 'none'", item.id);
 }
 
-export type MentionInfo = { via: "search" | "feed" | "ingest" | "rematch" | "manual"; query: string | null; terms: string[]; runId?: number | null };
+export type MentionInfo = { via: "search" | "feed" | "ingest" | "rematch" | "manual" | "page"; query: string | null; terms: string[]; runId?: number | null };
 
 /**
  * 写入项目命中；已存在返回 null。AI 关闭的项目直接标记为 skipped。

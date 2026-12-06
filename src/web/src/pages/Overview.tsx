@@ -214,7 +214,7 @@ function Health({ data }: { data: OverviewResponse }) {
       <dl className="space-y-2.5 text-[13px]">
         <Row label="AI 研判" ok={h.aiReady} value={h.aiReady ? h.aiModel ?? "已就绪" : "未配置"} href="#/settings/ai" />
         <Row label="定时采集" ok={h.scheduler} value={h.scheduler ? "运行中" : "未开启"} />
-        <Row label="本机采集器" ok={Boolean(collectorOk)} value={h.collector.lastSeenAt ? `${fmtAgo(h.collector.lastSeenAt)}连接` : "未连接（抖音、小红书需要它）"} href="#/settings/collector" />
+        <Row label="本机采集器" ok={Boolean(collectorOk)} value={h.collector.lastSeenAt ? `${fmtAgo(h.collector.lastSeenAt)}连接` : "未连接（抖音、小红书、黑猫投诉、携程点评需要它）"} href="#/settings/collector" />
         {h.weibo && <WeiboRow w={h.weibo} />}
       </dl>
       {h.failingSources.length > 0 && (

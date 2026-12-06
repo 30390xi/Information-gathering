@@ -55,7 +55,7 @@
 | `updated_since` | 增量同步：返回 `updatedAt` 晚于此时间的记录，按 `updatedAt` 升序 |
 | `days` / `since` / `until` | 按发布时间筛选 |
 | `sentiment` | `positive` / `neutral` / `negative` / `pending` |
-| `platform` | `news` / `weibo` / `douyin` / `xhs` / `video` / `web` / `forum` / `other` |
+| `platform` | `news` / `weibo` / `wechat`（公众号）/ `douyin` / `xhs` / `video` / `review`（点评）/ `complaint`（投诉）/ `web` / `forum` / `other` |
 | `risk` | `none` / `low` / `medium` / `high` |
 | `relevance` | 默认 `relevant`（只要相关的）；`irrelevant` 只要不相关的；`all` 全部 |
 | `q` | 标题、摘要、来源模糊搜索 |
@@ -109,7 +109,7 @@
 
 - `score` / `sentiment` 以人工校正为准，没有校正时是 AI 结论；还没研判时为 `null`，`aiStatus` 为 `pending`。
 - `relevant` 为 `false` 表示 AI 或人工判定与项目无关（默认不返回这类记录）。
-- `metrics` 是互动量（`likes`、`comments`、`shares`、`views`、`collects`），只有部分平台有。
+- `metrics` 是互动量（`likes`、`comments`、`shares`、`views`、`collects`），只有部分平台有；携程点评等还有 `rating`：游客自己打的分（1–5，可能有半分）。
 - `dupCount` 是同项目里同标题的其它转载数。
 
 ### `GET /mentions/{id}`
@@ -265,7 +265,7 @@ X-Yuqing-Signature: sha256=<HMAC-SHA256(签名密钥, 请求体) 的十六进制
 ```
 
 - `event`：`alert.opened` 出现（或从提醒升级为预警）、`alert.repeat` 一直没恢复按间隔再提醒、`alert.resolved` 已恢复、`alert.test` 后台点「发送测试预警」；
-- `kind`：`weibo_invalid` 微博 Cookie 失效、`weibo_expiring` 微博 Cookie 快到期或已过期、`source_failing` 信息源连续失败（`target` 是信息源 id）、`collector_offline` 本机采集器离线、`collector_site` 采集器的平台登录失效或出现验证码（`target` 是 `douyin` / `xhs`）；
+- `kind`：`weibo_invalid` 微博 Cookie 失效、`weibo_expiring` 微博 Cookie 快到期或已过期、`source_failing` 信息源连续失败（`target` 是信息源 id）、`collector_offline` 本机采集器离线、`collector_site` 采集器的平台登录失效或出现验证码（`target` 是 `douyin` / `xhs` / `heimao` / `ctrip`）；
 - `level`：`critical` 已经影响采集、`warning` 需要留意。同一个问题（`kind` + `target`）从出现到恢复是同一个 `id`。
 
 在后台点渠道的「测试」时发送 `{ "event": "ping", "sentAt": "...", "message": "..." }`。返回 2xx 即视为成功；超时 15 秒。没填签名密钥时不带 `X-Yuqing-Signature`。校验签名（Node.js）：
@@ -308,10 +308,11 @@ function verify(rawBody, header, secret) {
 }
 ```
 
-- `source`：信息源 id，默认 `push`（内置的「接口推送」源）；也可以是 `douyin`、`xhs` 或自己建的信息源。
-- `projectId`：可选。指定时对这个项目按「信任模式」收录（标题里没写出主体词也收，交给 AI 判断相关性），其它项目照常按关键词匹配。
+- `source`：信息源 id，默认 `push`（内置的「接口推送」源）；也可以是 `douyin`、`xhs`、`heimao`（黑猫投诉）、`ctrip`（携程点评）或自己建的信息源。
+- `projectId`：可选。指定时对这个项目按「信任模式」收录（标题里没写出主体词也收，交给 AI 判断相关性），其它项目照常按关键词匹配。`source` 为 `ctrip` 时内容来自这个项目自己的景点页，对这个项目不看关键词、限定词和排除词，直接收录（黑名单照常生效），`query` 填景点名。
 - `items`：单次最多 200 条；`url` 和 `title` 必填，`publishedAt` 可以是 ISO 时间或 Unix 时间戳。
-- `platform`：`news`、`weibo`、`wechat`（公众号）、`douyin`、`xhs`、`video`、`web`、`forum`、`other`；不填时用信息源的平台，`mp.weixin.qq.com` 的文章自动归到 `wechat`。
+- `platform`：`news`、`weibo`、`wechat`（公众号）、`douyin`、`xhs`、`video`、`review`（点评）、`complaint`（投诉）、`web`、`forum`、`other`；不填时用信息源的平台，`mp.weixin.qq.com` 的文章自动归到 `wechat`。
+- `metrics.rating`：点评的游客打分（1–5），AI 研判时会参考；超出这个范围的丢掉。
 - `comments`：可选，热门评论（最多 20 条，每条 300 字以内），AI 研判时会参考。再次推送同一条并带了评论时换成新的。
 
 返回：
@@ -324,13 +325,20 @@ function verify(rawBody, header, secret) {
 
 ### `GET /open/v1/collector/tasks`（需要 `ingest` 权限）
 
-本机采集器用：列出每个启用的项目在抖音、小红书上要搜的词，以及后台设置的搜索方式。
+本机采集器用：列出每个启用的项目要做的事，以及后台设置的采集方式。抖音、小红书、黑猫投诉按 `queries` 搜索；携程点评打开 `pages` 里的景点页（项目设置里没填景点页就没有这个任务）。
 
 ```json
-{ "data": [{ "site": "douyin", "sourceId": "douyin", "projectId": 1, "projectName": "九寨沟", "queries": ["九寨沟", "九寨沟 门票"], "options": { "sort": "latest", "within": 7, "comments": 0 } }] }
+{
+  "data": [
+    { "site": "douyin", "sourceId": "douyin", "projectId": 1, "projectName": "九寨沟", "queries": ["九寨沟", "九寨沟 门票"], "options": { "sort": "latest", "within": 7, "comments": 0 } },
+    { "site": "ctrip", "sourceId": "ctrip", "projectId": 1, "projectName": "九寨沟", "queries": [], "pages": ["https://you.ctrip.com/sight/jiuzhaigou25/1452.html"], "options": { "sort": "latest", "within": 7, "comments": 0, "lowOnly": true } },
+    { "site": "heimao", "sourceId": "heimao", "projectId": 1, "projectName": "九寨沟", "queries": ["九寨沟", "九寨沟 门票"], "options": { "sort": "latest", "within": 180, "comments": 0 } }
+  ]
+}
 ```
 
-- `options.sort`：`latest` 最新发布、`general` 综合；`options.within`：只要多少天内发布的（`1`、`7`、`180`，`0` 不限）；`options.comments`：每条新内容带回几条热门评论（`0` 不抓）。
+- `options.sort`：`latest` 最新发布、`general` 综合；`options.within`：只要多少天内发布的（`1`、`7`、`180`，`0` 不限；黑猫投诉默认 `180`）；`options.comments`：每条新内容带回几条热门评论（`0` 不抓，只用于抖音、小红书）；`options.lowOnly`：携程只回传 3 分及以下的中差评。
+- 旧版采集器只认识 `douyin`、`xhs`，会跳过其它任务。
 
 ### `POST /open/v1/collector/unseen`（需要 `ingest` 权限）
 

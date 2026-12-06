@@ -123,7 +123,7 @@ test("接口：补录返回舆情条目；「手动补录」不算本机采集�
   assert.equal(body.mention.item.sourceName, "手动补录");
   const bad = await app.request("/api/mentions/manual", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: p.id }) });
   assert.equal(bad.status, 400);
-  assert.ok(collectorTasks().every((t) => t.site === "douyin" || t.site === "xhs"));
+  assert.ok(collectorTasks().every((t) => t.site !== "manual" && t.site !== "push"));
 });
 
 test("公众号文章不管从哪个源来都归到「公众号」平台", () => {

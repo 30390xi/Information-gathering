@@ -2,7 +2,7 @@
  * 采集编排：
  *   runProject  项目到期 → 搜索词 × 搜索型源 → 入库 → 匹配所有项目 → 排队抓正文 / AI 研判
  *   runFeed     订阅源到期 → 抓最新列表 → 先补正文 → 匹配用到它的项目
- *   ingestItems 本机采集器或外部系统推送进来的内容
+ *   ingestItems 本机采集器或外部系统推送进来的内容（携程点评按项目的景点页采集，直接收进那个项目）
  *
  * 一条内容入库后会对「所有用到这个源的项目」做一次匹配，所以 A 项目搜到的报道如果也提到了
  * B 项目的景区，B 项目同样会收录（B 用严格匹配，A 用信任模式）。
@@ -12,9 +12,10 @@ import { config } from "../config.ts";
 import { getCollectSettings } from "../settings.ts";
 import { urlKey } from "../lib/normalize.ts";
 import { backoffDelayMs } from "../lib/pool.ts";
-import { compileRule, DocTexts, matchRule } from "./matcher.ts";
+import { compileRule, DocTexts, keywordHits, matchRule } from "./matcher.ts";
 import { effectiveQueries, getProject, listProjects, ruleFor, type ProjectRow } from "./projects.ts";
-import { cleanCollectorOptions, effectiveSources, getSource, isCollectorSource, listSources, markCollectorSeen, recordSourceResult, sourceApplies, sourceAvailability, sourceMode, type SourceRow } from "./sources.ts";
+import { cleanCollectorOptions, effectiveSources, getSource, isCollectorSource, isPageSource, listSources, markCollectorSeen, recordSourceResult, sourceApplies, sourceAvailability, sourceMode, type SourceRow } from "./sources.ts";
+import { reviewSiteOf } from "./review-pages.ts";
 import { executeSearch, http as baseHttp, throttled } from "./search/index.ts";
 import { hostKeyOf } from "../lib/pool.ts";
 import { fetchFeed, type ListConfig } from "./fetchers.ts";
@@ -23,7 +24,7 @@ import { createMention, getItemWithContent, queueContentFetch, SELECT_ITEM_WITH_
 import { blockedBy, compileBlocklist, getGlobalBlocklist, isEmptyBlocklist, type CompiledBlocklist } from "./blocklist.ts";
 import { runningFeeds, runningProjects } from "./state.ts";
 import type { RawItem } from "./types.ts";
-import type { CollectorOptions, ProjectInput, RunTask } from "../../shared/types.ts";
+import { COLLECTOR_SITES, type CollectorOptions, type ProjectInput, type RunTask } from "../../shared/types.ts";
 
 type Hooks = { afterRun: () => void };
 let hooks: Hooks = { afterRun: () => undefined };
@@ -59,8 +60,11 @@ function finishRun(id: number, r: { status: string; fetched: number; inserted: n
  * 入库 + 匹配
  * ------------------------------------------------------------------ */
 
-/** runId：这批内容属于哪一轮采集（规则补录、正文补抓后的重新匹配没有 runId） */
-export type ProcessContext = { via: MentionInfo["via"]; query: string | null; originProjectId: number | null; runId?: number | null };
+/**
+ * runId：这批内容属于哪一轮采集（规则补录、正文补抓后的重新匹配没有 runId）。
+ * anchored：内容来自发起项目自己的页面（携程景点页的点评）：对这个项目不看关键词、限定词、排除词，直接收录（黑名单照常生效）。
+ */
+export type ProcessContext = { via: MentionInfo["via"]; query: string | null; originProjectId: number | null; runId?: number | null; anchored?: boolean };
 /** blocked：被作者 / 域名黑名单拦下的条数（全局黑名单整条丢弃；项目黑名单只算本来会收进该项目的） */
 export type ProcessResult = { inserted: number; matched: number; blocked: number };
 
@@ -93,14 +97,17 @@ export function processItems(items: RawItem[], source: SourceRow, ctx: ProcessCo
       const texts = new DocTexts({ title: up.item.title, summary: up.item.summary, content: up.item.content });
       let blockedHere = false;
       for (const p of projects) {
-        const trusted = ctx.originProjectId === p.id ? ctx.query : null;
-        const res = matchRule(ruleFor(p), texts, trusted);
+        const origin = ctx.originProjectId === p.id;
+        const anchored = origin && ctx.anchored === true;
+        const res = anchored ? { terms: keywordHits(ruleFor(p), texts) } : matchRule(ruleFor(p), texts, origin ? ctx.query : null);
         if (!res) continue;
         if (itemBlocked(projectBlock.get(p.id)!, up.item)) {
           blockedHere = true;
           continue;
         }
-        const id = createMention(p, up.item, { via: ctx.via, query: ctx.originProjectId === p.id ? ctx.query : null, terms: res.terms, runId: ctx.runId ?? null });
+        // 点评页面上的内容只对自己的项目记成 page；被别的项目按关键词匹配到的，和普通推送一样
+        const via = anchored ? "page" : ctx.via === "page" ? "ingest" : ctx.via;
+        const id = createMention(p, up.item, { via, query: origin ? ctx.query : null, terms: res.terms, runId: ctx.runId ?? null });
         if (id) matched += 1;
       }
       if (blockedHere) blocked += 1;
@@ -335,7 +342,9 @@ export function ingestItems(input: IngestInput): ProcessResult & { runId: number
   const project = input.projectId ? getProject(input.projectId) : null;
   if (input.projectId && !project) throw new Error(`项目 ${input.projectId} 不存在`);
   const runId = startRun("ingest", { projectId: project?.id ?? null, sourceId: source.id, trigger: "ingest" });
-  const r = processItems(input.items, source, { via: "ingest", query: input.query, originProjectId: project?.id ?? null, runId });
+  // 携程点评：采集器打开的是这个项目自己的景点页，点评不按关键词，直接收进这个项目
+  const anchored = Boolean(project) && isPageSource(source);
+  const r = processItems(input.items, source, { via: anchored ? "page" : "ingest", query: input.query, originProjectId: project?.id ?? null, runId, anchored });
   const task: RunTask = { sourceId: source.id, sourceName: source.name, query: input.query, status: "ok", fetched: input.items.length, inserted: r.inserted, matched: r.matched, blocked: r.blocked, error: null, ms: 0 };
   finishRun(runId, { status: "ok", fetched: input.items.length, inserted: r.inserted, matched: r.matched, error: null, tasks: [task] });
   recordSourceResult(source.id, "ok", null, input.items.length);
@@ -343,17 +352,30 @@ export function ingestItems(input: IngestInput): ProcessResult & { runId: number
   return { ...r, runId };
 }
 
-export type CollectorTask = { site: string; sourceId: string; projectId: number; projectName: string; queries: string[]; options: CollectorOptions };
+/** pages：按页面采集的平台（携程）要打开的页面，这时 queries 为空 */
+export type CollectorTask = { site: string; sourceId: string; projectId: number; projectName: string; queries: string[]; pages?: string[]; options: CollectorOptions };
 
-/** 本机采集器要做的任务：每个启用的项目 × 用到的本机源（抖音 / 小红书），带上这个源设置的搜索方式。 */
+/**
+ * 本机采集器要做的任务：每个启用的项目 × 用到的本机源，带上这个源设置的采集方式。
+ * 抖音、小红书、黑猫投诉按项目搜索词搜；携程点评打开项目里填的景点页（没填就没有任务）。
+ */
 export function collectorTasks(): CollectorTask[] {
-  const locals = listSources().filter(isCollectorSource);
+  // 固定顺序：抖音、小红书、携程、黑猫投诉
+  const rank = (s: SourceRow) => (COLLECTOR_SITES as readonly unknown[]).indexOf(s.config.site);
+  const locals = listSources().filter(isCollectorSource).sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
   const out: CollectorTask[] = [];
   for (const p of listProjects()) {
     if (!p.enabled) continue;
     for (const s of locals) {
       if (!sourceApplies(s, p)) continue;
-      out.push({ site: String(s.config.site), sourceId: s.id, projectId: p.id, projectName: p.name, queries: effectiveQueries(p), options: cleanCollectorOptions(s.config) });
+      const site = String(s.config.site);
+      const base = { site, sourceId: s.id, projectId: p.id, projectName: p.name, options: cleanCollectorOptions(s.config, site) };
+      if (isPageSource(s)) {
+        const pages = p.reviewPages.filter((u) => reviewSiteOf(u) === site);
+        if (pages.length) out.push({ ...base, queries: [], pages });
+      } else {
+        out.push({ ...base, queries: effectiveQueries(p) });
+      }
     }
   }
   return out;

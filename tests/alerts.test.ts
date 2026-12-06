@@ -86,7 +86,7 @@ test("检测：本机采集器离线（有心跳 30 分钟、旧版没心跳 12 
   assert.deepEqual(p.map((x) => [x.kind, x.target, x.title]), [["collector_site", "douyin", "本机采集器：抖音登录已失效"]]);
   assert.deepEqual(kinds(new Date(now + 25 * 60_000)), ["collector_site:warning"], "25 分钟没心跳还不算离线");
   assert.deepEqual(kinds(new Date(now + 40 * 60_000)), ["collector_offline:critical", "collector_site:warning:quiet"], "离线时平台状态不新报也不算恢复");
-  run("UPDATE sources SET enabled = 0 WHERE id IN ('douyin', 'xhs')");
+  run("UPDATE sources SET enabled = 0 WHERE id IN ('douyin', 'xhs', 'heimao', 'ctrip')");
   assert.deepEqual(kinds(new Date(now + 40 * 60_000)), [], "不用采集器了就不检查");
 });
 

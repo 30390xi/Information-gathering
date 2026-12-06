@@ -149,7 +149,7 @@ function AlertsPanel({ version }: { version: number }) {
             <span className="text-ink-2">分钟没有心跳</span>
             <label className="ml-1 inline-flex items-center gap-1.5 text-ink-2">
               <input type="checkbox" className="size-4 accent-[var(--c-btn)]" checked={rules.collector.sites} onChange={(e) => setPart("collector", { sites: e.target.checked })} />
-              抖音、小红书登录失效或出现验证码也提醒
+              采集器上的平台（抖音、小红书、黑猫投诉、携程）登录失效或出现验证码也提醒
             </label>
           </div>
         </div>

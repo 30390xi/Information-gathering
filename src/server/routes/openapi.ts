@@ -10,7 +10,7 @@ export function openApiSpec(): Record<string, unknown> {
       url: { type: "string", description: "原文链接" },
       summary: { type: "string" },
       content: { type: "string", description: "正文（仅详情接口返回）" },
-      platform: { type: "string", enum: ["news", "weibo", "wechat", "douyin", "xhs", "video", "web", "forum", "other"] },
+      platform: { type: "string", enum: ["news", "weibo", "wechat", "douyin", "xhs", "video", "review", "complaint", "web", "forum", "other"] },
       platformName: { type: "string" },
       source: { type: "string", description: "采集来源（信息源名称）" },
       siteName: { type: "string", nullable: true, description: "媒体或站点名" },
@@ -30,7 +30,17 @@ export function openApiSpec(): Record<string, unknown> {
       aiStatus: { type: "string", enum: ["pending", "done", "failed", "skipped"] },
       manualScore: { type: "integer", nullable: true },
       terms: { type: "array", items: { type: "string" } },
-      metrics: { type: "object", properties: { likes: { type: "integer" }, comments: { type: "integer" }, shares: { type: "integer" }, views: { type: "integer" } } },
+      metrics: {
+        type: "object",
+        properties: {
+          likes: { type: "integer" },
+          comments: { type: "integer" },
+          shares: { type: "integer" },
+          views: { type: "integer" },
+          collects: { type: "integer" },
+          rating: { type: "number", minimum: 1, maximum: 5, description: "点评的游客打分（携程等，满分 5 分）" },
+        },
+      },
       dupCount: { type: "integer", description: "同项目内同标题转载数" },
       deleted: { type: "boolean", description: "已在后台删除（只会出现在 updated_since 增量同步结果里，调用方应删除本地记录）" },
     },
@@ -246,8 +256,8 @@ export function openApiSpec(): Record<string, unknown> {
                   type: "object",
                   required: ["items"],
                   properties: {
-                    source: { type: "string", description: "信息源 id：douyin / xhs / push（默认）或自定义源 id" },
-                    projectId: { type: "integer", description: "指定项目时按信任模式收录（标题里没出现关键词也收）" },
+                    source: { type: "string", description: "信息源 id：douyin / xhs / heimao / ctrip / push（默认）或自定义源 id" },
+                    projectId: { type: "integer", description: "指定项目时按信任模式收录（标题里没出现关键词也收）；source 为 ctrip 时内容来自这个项目的景点页，直接收进这个项目" },
                     query: { type: "string" },
                     items: {
                       type: "array",
@@ -277,7 +287,12 @@ export function openApiSpec(): Record<string, unknown> {
           responses: ok({ type: "object" }),
         },
       },
-      "/collector/tasks": { get: { summary: "本机采集器的任务清单（需要 ingest 权限）", responses: ok({ type: "object" }) } },
+      "/collector/tasks": {
+        get: {
+          summary: "本机采集器的任务清单（需要 ingest 权限）：抖音、小红书、黑猫投诉按 queries 搜索；携程点评打开 pages 里的景点页",
+          responses: ok({ type: "object" }),
+        },
+      },
       "/collector/heartbeat": {
         post: {
           summary: "本机采集器心跳（需要 ingest 权限）：报告在线和各平台登录状态，离线或登录失效时触发实时预警",

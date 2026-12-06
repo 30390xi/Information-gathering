@@ -8,6 +8,7 @@
 import { nowIso, run } from "./db.ts";
 import { requeueMentions } from "./ai/sentiment.ts";
 import { kickWorkers, rematchItem } from "./collect/runner.ts";
+import { NO_FETCH_PLATFORMS } from "./collect/store.ts";
 import type { ItemBatchAction, MentionBatchAction } from "../shared/types.ts";
 
 export const MAX_BATCH = 500;
@@ -67,11 +68,13 @@ export function batchItems(rawIds: unknown, action: unknown): number {
       return added;
     }
     case "fetchContent": {
-      // 微博、抖音、小红书、视频的内容就在列表里，不另抓详情页
+      // 微博、抖音、小红书、视频、点评的内容就在列表里，投诉的详情页要登录：都不另抓详情页
+      const skip = [...NO_FETCH_PLATFORMS];
       const n = run(
         `UPDATE items SET content_status = 'pending', content_attempts = 0
-          WHERE ${inList} AND content_status IN ('none', 'failed') AND platform NOT IN ('weibo', 'douyin', 'xhs', 'video')`,
+          WHERE ${inList} AND content_status IN ('none', 'failed') AND platform NOT IN (${skip.map(() => "?").join(", ")})`,
         ...ids,
+        ...skip,
       ).changes;
       if (n) kickWorkers();
       return n;
