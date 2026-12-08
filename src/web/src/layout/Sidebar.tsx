@@ -8,7 +8,7 @@
  * - 手机：从左侧滑出，点菜单后自动关闭。
  */
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, LoaderCircle, X } from "lucide-react";
+import { ChevronDown, LoaderCircle, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { cx } from "../ui.tsx";
 import { containsKey, findTrail, type MenuNode } from "./menu.ts";
 
@@ -43,12 +43,14 @@ export function Sidebar({
   menu,
   activeKey,
   collapsed,
+  onToggleCollapsed,
   mobileOpen,
   onCloseMobile,
 }: {
   menu: MenuNode[];
   activeKey: string;
   collapsed: boolean;
+  onToggleCollapsed: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }) {
@@ -89,6 +91,27 @@ export function Sidebar({
       >
         <Brand collapsed={collapsed} />
         <nav className="flex-1 overflow-x-hidden overflow-y-auto py-1">{collapsed ? <Rail nodes={menu} {...tree} /> : <Tree nodes={menu} depth={0} {...tree} />}</nav>
+        <div className="shrink-0 border-t border-sb-line">
+          <button
+            type="button"
+            onClick={onToggleCollapsed}
+            aria-label={collapsed ? "展开菜单" : "收起菜单"}
+            aria-expanded={!collapsed}
+            title={collapsed ? "展开菜单 (Ctrl/⌘+B)" : "收起菜单 (Ctrl/⌘+B)"}
+            className={cx(
+              "flex h-11 w-full items-center text-[13px] text-sb-muted transition-colors hover:bg-sb-hover hover:text-white",
+              collapsed ? "justify-center px-0" : "gap-2.5 px-4",
+            )}
+          >
+            {collapsed ? <PanelLeftOpen className="size-[18px] shrink-0" aria-hidden /> : <PanelLeftClose className="size-4 shrink-0" aria-hidden />}
+            {!collapsed && (
+              <>
+                <span className="truncate">收起菜单</span>
+                <span className="ml-auto font-mono text-[11px] text-sb-muted/75">v{__APP_VERSION__}</span>
+              </>
+            )}
+          </button>
+        </div>
       </aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-40 lg:hidden">
@@ -103,6 +126,7 @@ export function Sidebar({
             <nav className="flex-1 overflow-y-auto py-1">
               <Tree nodes={menu} depth={0} {...tree} onNavigate={onCloseMobile} />
             </nav>
+            <div className="shrink-0 border-t border-sb-line px-4 py-2.5 font-mono text-[11px] text-sb-muted/75">v{__APP_VERSION__}</div>
           </aside>
         </div>
       )}
@@ -133,7 +157,7 @@ export function SignMark({ className = "size-7" }: { className?: string }) {
 
 function Brand({ collapsed }: { collapsed: boolean }) {
   return (
-    <a href="#/" className={cx("flex h-13 shrink-0 items-center gap-2.5 border-b border-sb-line no-underline", collapsed ? "justify-center px-0" : "px-4")} title="舆情监测">
+    <a href="#/" className={cx("flex h-13 shrink-0 items-center gap-2.5 border-b border-sb-line no-underline", collapsed ? "justify-center px-0" : "px-4")} title={`舆情监测 v${__APP_VERSION__}`}>
       <SignMark />
       {!collapsed && <span className="truncate text-[16px] font-bold tracking-wide text-white">舆情监测</span>}
     </a>

@@ -26,7 +26,14 @@ export function Navbar({
 }) {
   return (
     <header className="sticky top-0 z-20 flex h-13 shrink-0 items-center gap-1 border-b border-line bg-panel px-2 md:px-3 print:hidden">
-      <button type="button" className={`${iconBtn} hidden lg:grid`} aria-label={collapsed ? "展开菜单" : "收起菜单"} title={collapsed ? "展开菜单" : "收起菜单"} onClick={onToggleCollapsed}>
+      <button
+        type="button"
+        className={`${iconBtn} hidden lg:grid`}
+        aria-label={collapsed ? "展开菜单" : "收起菜单"}
+        aria-expanded={!collapsed}
+        title={collapsed ? "展开菜单 (Ctrl/⌘+B)" : "收起菜单 (Ctrl/⌘+B)"}
+        onClick={onToggleCollapsed}
+      >
         {collapsed ? <PanelLeftOpen className="size-[18px]" aria-hidden /> : <PanelLeftClose className="size-[18px]" aria-hidden />}
       </button>
       <button type="button" className={`${iconBtn} lg:hidden`} aria-label="打开菜单" onClick={onOpenMobile}>

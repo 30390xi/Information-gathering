@@ -3,14 +3,15 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { bodyLimit } from "hono/body-limit";
 import { compress } from "hono/compress";
 import { secureHeaders } from "hono/secure-headers";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getDb } from "./db.ts";
 import { registerAdminRoutes } from "./routes/admin.ts";
 import { registerOpenRoutes } from "./routes/open.ts";
 
-export const VERSION = "2.0.0";
+const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
+export const VERSION = pkg.version;
 
 export function createApp(opts: { serveWeb?: boolean } = {}): Hono {
   const app = new Hono();

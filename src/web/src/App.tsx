@@ -62,6 +62,17 @@ function Shell({ authRequired, route, query }: { authRequired: boolean; route: E
   useEffect(() => {
     localStorage.setItem(COLLAPSE_KEY, collapsed ? "1" : "0");
   }, [collapsed]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "b") return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+      e.preventDefault();
+      setCollapsed((c) => !c);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   // 有项目在采集时 5 秒刷新一次，菜单上的「采集中」与未读数跟着更新
   const anyRunning = (projects.data ?? []).some((p) => p.running);
   useEffect(() => {
@@ -81,7 +92,14 @@ function Shell({ authRequired, route, query }: { authRequired: boolean; route: E
   return (
     <ProjectsContext.Provider value={ctx}>
       <div className="flex min-h-full">
-        <Sidebar menu={menu} activeKey={activeKey} collapsed={collapsed} mobileOpen={mobileOpen} onCloseMobile={() => setMobileOpen(false)} />
+        <Sidebar
+          menu={menu}
+          activeKey={activeKey}
+          collapsed={collapsed}
+          onToggleCollapsed={() => setCollapsed((c) => !c)}
+          mobileOpen={mobileOpen}
+          onCloseMobile={() => setMobileOpen(false)}
+        />
         <div className="flex min-w-0 flex-1 flex-col">
           <Navbar crumbs={crumbs} collapsed={collapsed} onToggleCollapsed={() => setCollapsed((c) => !c)} onOpenMobile={() => setMobileOpen(true)} authRequired={authRequired} />
           <main className="min-w-0 flex-1 px-4 py-5 md:px-6 print:p-0">
