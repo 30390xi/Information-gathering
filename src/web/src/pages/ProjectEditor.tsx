@@ -36,6 +36,46 @@ function queriesFrom(keywords: string[]): string[] {
   return [...new Set(keywords.map((k) => k.split(/\s*[+＋]\s*/).filter(Boolean).join(" ")).filter(Boolean))].slice(0, 12);
 }
 
+/** 词表输入：词少时用标签；词多（关键词库生成的上百条）或有规则串时按行编辑，一行一条 */
+function WordListInput({ label, value, onChange, placeholder }: { label: string; value: string[]; onChange: (v: string[]) => void; placeholder?: string }) {
+  const big = value.length > 40 || value.some((v) => v.length > 40);
+  const [lines, setLines] = useState(big);
+  const [text, setText] = useState(() => value.join("\n"));
+  useEffect(() => {
+    if (!lines) setText(value.join("\n"));
+  }, [value, lines]);
+  return (
+    <div>
+      {lines ? (
+        <textarea
+          aria-label={label}
+          className="field font-mono text-[12px]"
+          rows={Math.min(Math.max(value.length + 1, 4), 14)}
+          value={text}
+          placeholder={placeholder}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={() => onChange([...new Set(text.split(/\n/).map((l) => l.trim()).filter(Boolean))])}
+        />
+      ) : (
+        <TagInput label={label} value={value} onChange={onChange} placeholder={placeholder} max={3000} />
+      )}
+      <div className="mt-1 flex items-center gap-3 text-[12px] text-ink-3">
+        <span className="tnum">{value.length} 条</span>
+        <button
+          type="button"
+          className="underline-offset-2 hover:underline"
+          onClick={() => {
+            setText(value.join("\n"));
+            setLines((v) => !v);
+          }}
+        >
+          {lines ? "改用标签" : "按行编辑（一行一条）"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function ProjectEditor({ id }: { id: number | null }) {
   const toast = useToast();
   const { reload: reloadProjects } = useProjects();
@@ -159,14 +199,22 @@ export function ProjectEditor({ id }: { id: number | null }) {
 
           <Panel title="关键词">
             <div className="space-y-4">
-              <Field group label="主体词" hint={<>命中任意一个就收录。全称、简称、英文名都可以加；用 + 连接表示几个词要同时出现，例如「九寨沟+门票」。</>}>
-                <TagInput label="主体词" value={form.keywords} onChange={(v) => set("keywords", v)} placeholder="输入后按回车，例如：九寨沟、九寨沟景区、Jiuzhaigou" />
+              <Field
+                group
+                label="主体词"
+                hint={
+                  <>
+                    命中任意一个就收录。全称、简称、英文名都可以加；用 + 连接表示几个词要同时出现，例如「九寨沟+门票」。也可以写规则串：<code>西藏 && (景区 || 景点)</code>（&& 并且、|| 或者、-() 不含）。用「西藏专项 → 关键词库」可以一键生成。
+                  </>
+                }
+              >
+                <WordListInput label="主体词" value={form.keywords} onChange={(v) => set("keywords", v)} placeholder="输入后按回车，例如：九寨沟、九寨沟景区、Jiuzhaigou" />
               </Field>
               <Field group label="限定词（可选）" hint="地名有重名时用：设置后，内容还必须包含其中一个词。例如主体词「黄龙」，限定词「松潘」「景区」「阿坝」，就不会收进杭州黄龙体育中心的新闻。">
-                <TagInput label="限定词" value={form.mustWords} onChange={(v) => set("mustWords", v)} placeholder="不需要可以留空" />
+                <WordListInput label="限定词" value={form.mustWords} onChange={(v) => set("mustWords", v)} placeholder="不需要可以留空" />
               </Field>
               <Field group label="排除词" hint="内容里出现这些词就不收录，例如招聘、二手、同名的其它地方。也支持 + 连接。">
-                <TagInput label="排除词" value={form.excludeWords} onChange={(v) => set("excludeWords", v)} placeholder="例如：招聘、二手、聊城版+九寨沟" />
+                <WordListInput label="排除词" value={form.excludeWords} onChange={(v) => set("excludeWords", v)} placeholder="例如：招聘、二手、聊城版+九寨沟" />
               </Field>
               <Field
                 group
@@ -178,7 +226,7 @@ export function ProjectEditor({ id }: { id: number | null }) {
                   </>
                 }
               >
-                <TagInput label="搜索词" value={form.searchQueries} onChange={(v) => set("searchQueries", v)} placeholder="留空则用主体词" max={12} />
+                <TagInput label="搜索词" value={form.searchQueries} onChange={(v) => set("searchQueries", v)} placeholder="留空则用主体词" max={60} />
               </Field>
             </div>
           </Panel>

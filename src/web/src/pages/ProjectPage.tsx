@@ -227,11 +227,18 @@ function ProjectBoard({ p, query }: { p: ProjectView; query: URLSearchParams }) 
         <span className="text-[13px] text-ink-3">按发布时间统计，下面的图表和列表都按这个范围</span>
         {stats.loading && s && <LoaderCircle className="size-4 animate-spin text-ink-3" aria-label="刷新中" />}
         <a
-          href={`/api/projects/${id}/export.csv${qs({ days, label: filters.label && filters.label !== "irrelevant" ? filters.label : undefined, platform: filters.platform, risk: filters.risk, source: filters.source, q })}`}
+          href={`/api/projects/${id}/export.xlsx${qs({ days, label: filters.label && filters.label !== "irrelevant" ? filters.label : undefined, platform: filters.platform, risk: filters.risk, source: filters.source, q })}`}
+          title="Excel：地市、发布媒体、舆情等级、阅读量、互动量、原文链接、正文……"
           className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-panel px-3 text-[13px] font-medium text-ink no-underline hover:border-ink-3"
         >
           <Download className="size-3.5" aria-hidden />
-          导出表格
+          导出 Excel
+        </a>
+        <a
+          href={`/api/projects/${id}/export.csv${qs({ days, label: filters.label && filters.label !== "irrelevant" ? filters.label : undefined, platform: filters.platform, risk: filters.risk, source: filters.source, q })}`}
+          className="inline-flex h-8 items-center rounded-md px-2 text-[13px] text-ink-2 no-underline hover:bg-sunken hover:text-ink"
+        >
+          CSV
         </a>
         <button
           type="button"

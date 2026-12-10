@@ -13,6 +13,10 @@
  *   #/api                   开放接口
  *   #/settings/ai|collect|accounts|collector|brief
  *   #/display               展示模式（会议投屏、办公室副屏；不显示菜单）。?refresh=2&days=14&projects=1,3&theme=dark&title=…
+ *   #/reports  #/reports/:id  西藏专项：报告中心（日报 / 周报 / 月报 / 专报）
+ *   #/data                  西藏专项：数据导出与补齐
+ *   #/keywords              西藏专项：关键词库
+ *   #/tibet                 西藏专项设置
  */
 import { useEffect, useRef, useState } from "react";
 
@@ -35,7 +39,12 @@ export type Route =
   | { name: "sourceEdit"; id: string }
   | { name: "api" }
   | { name: "settings"; section: SettingsSection }
-  | { name: "display" };
+  | { name: "display" }
+  | { name: "reports" }
+  | { name: "report"; id: number }
+  | { name: "dataTools" }
+  | { name: "keywords" }
+  | { name: "tibetSettings" };
 
 const SECTIONS: SettingsSection[] = ["ai", "collect", "accounts", "collector", "brief"];
 
@@ -67,6 +76,10 @@ export function parseHash(hash: string): { route: Route; query: URLSearchParams 
     if (a === "api") return { name: "api" };
     if (a === "settings") return { name: "settings", section: SECTIONS.includes(b as SettingsSection) ? (b as SettingsSection) : "ai" };
     if (a === "display") return { name: "display" };
+    if (a === "reports") return b && /^\d+$/.test(b) ? { name: "report", id: Number(b) } : { name: "reports" };
+    if (a === "data") return { name: "dataTools" };
+    if (a === "keywords") return { name: "keywords" };
+    if (a === "tibet") return { name: "tibetSettings" };
     return { name: "overview" };
   })();
   return { route, query };
@@ -88,6 +101,8 @@ export function menuKeyOf(route: Route): string {
       return "source-new";
     case "brief":
       return "briefs";
+    case "report":
+      return "reports";
     case "settings":
       return `settings-${route.section}`;
     default:

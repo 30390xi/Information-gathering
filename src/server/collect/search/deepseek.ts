@@ -38,17 +38,30 @@ type SearchResult = {
 
 export function platformOfUrl(url: string): Platform {
   let host = "";
+  let path = "";
   try {
-    host = new URL(url).hostname.toLowerCase();
+    const u = new URL(url);
+    host = u.hostname.toLowerCase();
+    path = u.pathname;
   } catch {
     return "web";
   }
   if (/(^|\.)weibo\.(com|cn)$/.test(host)) return "weibo";
   if (host === "mp.weixin.qq.com") return "wechat";
+  if (host === "channels.weixin.qq.com" || host === "finder.video.qq.com") return "channels";
   if (/(^|\.)douyin\.com$/.test(host) || /(^|\.)iesdouyin\.com$/.test(host)) return "douyin";
   if (/(^|\.)xiaohongshu\.com$/.test(host) || /(^|\.)xhslink\.com$/.test(host)) return "xhs";
-  if (/(^|\.)(bilibili\.com|b23\.tv|ixigua\.com|kuaishou\.com|youku\.com)$/.test(host)) return "video";
-  if (/(^|\.)(tieba\.baidu\.com|zhihu\.com|douban\.com|mafengwo\.cn|tianya\.cn)$/.test(host)) return "forum";
+  if (/(^|\.)(kuaishou\.com|gifshow\.com|chenzhongtech\.com|kwai\.com)$/.test(host)) return "kuaishou";
+  if (/(^|\.)(toutiao\.com|toutiaoapi\.com|toutiaocdn\.com)$/.test(host)) return "toutiao";
+  if (/(^|\.)(bilibili\.com|b23\.tv|ixigua\.com|youku\.com|haokan\.baidu\.com)$/.test(host)) return "video";
+  // 自媒体号：百家号、搜狐号、网易号、大风号、企鹅号、大鱼号
+  if (host === "baijiahao.baidu.com" || host === "mbd.baidu.com" || host === "mp.sohu.com" || host === "ishare.ifeng.com" || host === "om.qq.com" || /(^|\.)uc\.cn$/.test(host)) return "selfmedia";
+  if ((host === "www.sohu.com" || host === "m.sohu.com") && path.startsWith("/a/")) return "selfmedia";
+  if ((host === "www.163.com" || host === "m.163.com") && path.startsWith("/dy/")) return "selfmedia";
+  // 报纸电子版
+  if (/^(paper|epaper|szb|dzb|e)\./.test(host) || /(^|\.)epaper\./.test(host) || host === "paper.people.com.cn") return "paper";
+  if (/(^|\.)zhihu\.com$/.test(host)) return "qa";
+  if (/(^|\.)(tieba\.baidu\.com|douban\.com|mafengwo\.cn|tianya\.cn|hupu\.com)$/.test(host)) return "forum";
   // 投诉、问政平台：黑猫投诉、人民网领导留言板
   if (host === "tousu.sina.com.cn" || host === "tousu.sina.cn" || host === "liuyan.people.com.cn") return "complaint";
   return "news";

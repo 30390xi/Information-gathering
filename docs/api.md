@@ -95,6 +95,16 @@
       "manualScore": null,
       "terms": ["九寨沟"],
       "metrics": {},
+      "spread": { "reads": 0, "likes": 0, "comments": 0, "shares": 0, "collects": 0, "interactions": 0, "reprints": 2 },
+      "region": null,
+      "regions": [],
+      "media": null,
+      "mediaLevel": null,
+      "genre": "消息",
+      "section": null,
+      "riskTags": ["旅游安全"],
+      "heavy": false,
+      "level": "l3",
       "dupCount": 2,
       "deleted": false
     }
@@ -111,6 +121,10 @@
 - `relevant` 为 `false` 表示 AI 或人工判定与项目无关（默认不返回这类记录）。
 - `metrics` 是互动量（`likes`、`comments`、`shares`、`views`、`collects`），只有部分平台有；携程点评等还有 `rating`：游客自己打的分（1–5，可能有半分）。
 - `dupCount` 是同项目里同标题的其它转载数。
+- `spread` 是统一口径的传播数据（平台没有的为 0）：`reads` 阅读 / 曝光 / 播放量，`interactions` 互动量（转发 + 评论 + 收藏，默认含点赞，按「西藏专项设置」的口径），`reprints` 全网同标题转载数。
+- 西藏专项的标注：`region` 主要归属地市（`拉萨`、`日喀则`、`昌都`、`林芝`、`山南`、`那曲`、`阿里`，说西藏整体或涉及多个地市时为 `全域`，没提到西藏为 `null`），`regions` 提到的全部地市；`media` 发布媒体（官方媒体库里的名称，例如 `人民日报`），`mediaLevel` 为 `central` / `regional` / `gov` / `other`；`genre` 体裁；`section` 版面（数字报）；`riskTags` 命中的风险子类；`heavy` 是否重磅稿件。
+- `level` 舆情等级：`l1` Ⅰ级·重大扩散、`l2` Ⅱ级·区内突发、`l3` Ⅲ级·潜在风险、`l4` Ⅳ级·服务诉求、`positive` 正面典型；中性和待研判为 `null`。
+- 列表接口支持按这些标注筛选：`region`（地市或 `全域`）、`media`（媒体名，`*` = 任一官方媒体）、`level`、`heavy=1`。
 
 ### `GET /mentions/{id}`
 

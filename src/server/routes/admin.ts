@@ -64,8 +64,13 @@ import { alertsOverview, evaluateAlerts, sendTestAlert } from "../alerts/engine.
 import { createBrief, parseBriefRequest, regenerateBrief } from "../brief/service.ts";
 import { deleteBrief, getBrief, listBriefs } from "../brief/store.ts";
 import { createChannel, deleteChannel, getChannel, listChannels, pushBrief, testChannel, updateChannel, validateChannelInput } from "../brief/push.ts";
-import { AI_PRESETS, isPlatform, type BriefPeriod, type BriefScope, type ItemFilter, type MentionFilter, type Risk, type SentimentLabel } from "../../shared/types.ts";
+import { AI_PRESETS, isOpinionLevel, isPlatform, isRegionTag, type BriefPeriod, type BriefScope, type ItemFilter, type MentionFilter, type Risk, type SentimentLabel } from "../../shared/types.ts";
 import type { SourceRow } from "../collect/sources.ts";
+import { mentionsXlsx } from "../report/exports.ts";
+import { cleanPaperBase, paperLayoutUrl, parsePaperLayout, type PaperConfig } from "../collect/paper.ts";
+import { fetchWeiboUser, type WeiboUserConfig } from "../collect/search/weibo-user.ts";
+import { weiboAccountsOf } from "../collect/official.ts";
+import { beijingDay } from "../collect/projects.ts";
 
 async function body(c: Context): Promise<Record<string, unknown>> {
   const v = await c.req.json().catch(() => null);
@@ -113,6 +118,13 @@ export function parseFilter(q: (key: string) => string | undefined): MentionFilt
   if (text) f.q = text.slice(0, 100);
   const sort = q("sort");
   if (sort === "published" || sort === "matched" || sort === "score") f.sort = sort;
+  const region = q("region");
+  if (isRegionTag(region)) f.region = region;
+  const media = q("media");
+  if (media) f.media = media.slice(0, 40);
+  const level = q("level");
+  if (isOpinionLevel(level)) f.level = level;
+  if (q("heavy") === "1") f.heavy = true;
   return f;
 }
 
@@ -139,7 +151,14 @@ async function testSource(raw: Record<string, unknown>): Promise<{ ok: boolean; 
       failStreak: 0,
     };
     let items;
-    if (sourceMode(row.type) === "search") {
+    if (row.type === "paper") {
+      items = await testPaper(row.config as unknown as PaperConfig);
+    } else if (row.type === "weibo_user") {
+      const cfg = row.config as unknown as WeiboUserConfig;
+      const account = weiboAccountsOf(cfg)[0];
+      if (!account) throw new Error("还没有可读取的微博账号（需要填 uid）");
+      items = await fetchWeiboUser(throttled("weibo.com", 2_000), getCookieHeader("weibo"), account, { start: new Date(Date.now() - 30 * 86_400_000), end: new Date(), q: cfg.keywords?.[0] ?? null });
+    } else if (sourceMode(row.type) === "search") {
       const query = typeof raw.query === "string" && raw.query.trim() ? raw.query.trim() : "";
       if (!query) throw new Error("请填写一个用来试抓的搜索词");
       items = await executeSearch(row, query, 10, () => undefined);
@@ -151,6 +170,27 @@ async function testSource(raw: Record<string, unknown>): Promise<{ ok: boolean; 
   } catch (err) {
     return { ok: false, items: [], error: err instanceof Error ? err.message : String(err), ms: Date.now() - t0 };
   }
+}
+
+/** 数字报试抓：只读最近一期的第一版（列出稿件，不打开正文），确认地址配置正确 */
+async function testPaper(cfg: PaperConfig) {
+  const base = cleanPaperBase(cfg.baseUrl);
+  const http = throttled(new URL(base).hostname, 500);
+  for (const day of [beijingDay(new Date()), beijingDay(new Date(Date.now() - 86_400_000))]) {
+    const url = paperLayoutUrl(base, day);
+    const res = await http.text(url);
+    if (res.status !== 200) continue;
+    const layout = parsePaperLayout(res.body, url);
+    if (layout.articles.length) return layout.articles.map((a) => ({ url: a.url, title: a.title, siteName: cfg.paperName, section: layout.pageName, platform: "paper" as const }));
+  }
+  throw new Error("最近两天的电子版第一版都没读到稿件，请检查地址（应为到 pc/ 为止的电子版地址）");
+}
+
+export function xlsxResponse(c: Context, buf: Buffer, fileName: string): Response {
+  return c.body(new Uint8Array(buf), 200, {
+    "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(fileName.replace(/[\\/:*?"<>|]/g, "-"))}`,
+  });
 }
 
 export function registerAdminRoutes(app: Hono): void {
@@ -267,6 +307,13 @@ export function registerAdminRoutes(app: Hono): void {
     return c.json(listMentions(filter, { projectId: idParam(c), fold }, Number(c.req.query("page") ?? 1), Number(c.req.query("pageSize") ?? 30)));
   });
 
+  app.get("/api/projects/:id/export.xlsx", (c) => {
+    const p = getProject(idParam(c));
+    if (!p) return fail(c, "项目不存在", 404);
+    const buf = mentionsXlsx(parseFilter((k) => c.req.query(k)), { projectId: p.id, fold: c.req.query("fold") === "1" });
+    return xlsxResponse(c, buf, `${p.name}-舆情-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  });
+
   app.get("/api/projects/:id/export.csv", (c) => {
     const p = getProject(idParam(c));
     if (!p) return fail(c, "项目不存在", 404);
@@ -317,6 +364,12 @@ export function registerAdminRoutes(app: Hono): void {
     const csv = exportMentionsCsv(parseFilter((k) => c.req.query(k)), { projectId, fold: c.req.query("fold") === "1" });
     const name = encodeURIComponent(`采集结果-${new Date().toISOString().slice(0, 10)}.csv`);
     return c.body(csv, 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename*=UTF-8''${name}` });
+  });
+
+  app.get("/api/mentions/export.xlsx", (c) => {
+    const projectId = Number(c.req.query("projectId") ?? 0) || null;
+    const buf = mentionsXlsx(parseFilter((k) => c.req.query(k)), { projectId, fold: c.req.query("fold") === "1" });
+    return xlsxResponse(c, buf, `采集结果-${new Date().toISOString().slice(0, 10)}.xlsx`);
   });
 
   app.post("/api/mentions/batch", async (c) => {

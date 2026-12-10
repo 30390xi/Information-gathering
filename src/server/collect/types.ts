@@ -15,6 +15,8 @@ export type RawItem = {
   /** 不填时用信息源的平台 */
   platform?: Platform;
   metrics?: Metrics;
+  /** 版面 / 栏目（数字报：「01版：要闻」） */
+  section?: string | null;
   /** 热门评论（本机采集器打开抖音、小红书详情页读到的） */
   comments?: ItemComment[];
   raw?: unknown;

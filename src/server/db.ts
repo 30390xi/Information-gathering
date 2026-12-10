@@ -303,6 +303,63 @@ const MIGRATIONS: string[] = [
   /* v8：项目的点评页面（携程景点页等，本机采集器打开这些页面读取游客点评） */ `
   ALTER TABLE projects ADD COLUMN review_pages TEXT NOT NULL DEFAULT '[]';
   `,
+  /* v9：西藏文旅专项。
+     1. 内容的标注：地市（region 主要地市 / regions 提到的全部地市）、发布媒体（官方媒体库）、体裁、版面、风险子类；
+        tags_manual 记人工改过的字段（重新标注时不覆盖），heavy_manual 是人工标的「重磅稿件」（NULL = 按规则）；
+        tags_v 是标注规则的版本，地名表、媒体库改了以后后台按它重新标注；metrics_at 是互动数据最近一次更新的时间（核验用）。
+     2. 报告（日报 / 周报 / 月报 / 专报，Word 版式与以往报告一致）。
+     3. 补采任务：数字报按日期、微博账号按时间段补采历史。 */ `
+  ALTER TABLE items ADD COLUMN region TEXT;
+  ALTER TABLE items ADD COLUMN regions TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE items ADD COLUMN media TEXT;
+  ALTER TABLE items ADD COLUMN media_level TEXT;
+  ALTER TABLE items ADD COLUMN genre TEXT;
+  ALTER TABLE items ADD COLUMN section TEXT;
+  ALTER TABLE items ADD COLUMN risk_tags TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE items ADD COLUMN heavy_manual INTEGER;
+  ALTER TABLE items ADD COLUMN tags_manual TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE items ADD COLUMN tags_v INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE items ADD COLUMN metrics_at TEXT;
+  UPDATE items SET metrics_at = last_seen_at WHERE metrics != '{}';
+  CREATE INDEX IF NOT EXISTS idx_items_tags_v ON items(tags_v);
+  CREATE INDEX IF NOT EXISTS idx_items_media ON items(media) WHERE media IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS reports (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    issue_no    INTEGER NOT NULL DEFAULT 0,
+    start_day   TEXT NOT NULL,
+    end_day     TEXT NOT NULL,
+    params      TEXT NOT NULL DEFAULT '{}',
+    status      TEXT NOT NULL DEFAULT 'generating',
+    content     TEXT,
+    ai_model    TEXT,
+    error       TEXT,
+    created_at  TEXT NOT NULL,
+    finished_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_reports_time ON reports(id DESC);
+
+  CREATE TABLE IF NOT EXISTS backfills (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id   TEXT NOT NULL,
+    start_day   TEXT NOT NULL,
+    end_day     TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'queued',
+    cursor      TEXT,
+    done        INTEGER NOT NULL DEFAULT 0,
+    total       INTEGER NOT NULL DEFAULT 0,
+    fetched     INTEGER NOT NULL DEFAULT 0,
+    inserted    INTEGER NOT NULL DEFAULT 0,
+    matched     INTEGER NOT NULL DEFAULT 0,
+    error       TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    finished_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_backfills_status ON backfills(status, id);
+  `,
 ];
 
 export function dbPath(): string {

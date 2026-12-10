@@ -6,7 +6,25 @@
  * 平台与信息源
  * ------------------------------------------------------------------ */
 
-export type Platform = "news" | "weibo" | "wechat" | "douyin" | "xhs" | "video" | "review" | "complaint" | "web" | "forum" | "other";
+export type Platform =
+  | "news"
+  | "weibo"
+  | "wechat"
+  | "douyin"
+  | "xhs"
+  | "kuaishou"
+  | "channels"
+  | "toutiao"
+  | "selfmedia"
+  | "paper"
+  | "app"
+  | "video"
+  | "review"
+  | "complaint"
+  | "qa"
+  | "web"
+  | "forum"
+  | "other";
 
 export const PLATFORM_LABEL: Record<Platform, string> = {
   news: "新闻",
@@ -14,11 +32,24 @@ export const PLATFORM_LABEL: Record<Platform, string> = {
   wechat: "公众号",
   douyin: "抖音",
   xhs: "小红书",
+  kuaishou: "快手",
+  /** 微信视频号 */
+  channels: "视频号",
+  /** 今日头条、头条号、西瓜视频 */
+  toutiao: "今日头条",
+  /** 百家号、搜狐号、网易号、企鹅号、大风号、大鱼号等自媒体平台 */
+  selfmedia: "自媒体号",
+  /** 报纸电子版（数字报）：人民日报、经济日报、西藏日报等 */
+  paper: "数字报",
+  /** 新闻客户端 */
+  app: "客户端",
   video: "视频",
   /** OTA、地图上的游客点评（携程等），带游客打分 */
   review: "点评",
   /** 消费者投诉平台（黑猫投诉等） */
   complaint: "投诉",
+  /** 知乎等问答平台、人民网领导留言板等问政平台 */
+  qa: "问答",
   web: "网页",
   forum: "论坛",
   other: "其他",
@@ -35,7 +66,7 @@ export function isPlatform(v: unknown): v is Platform {
  *  - 搜索型（mode=search）：拿项目的搜索词去搜，跟随项目的采集周期；
  *  - 订阅型（mode=feed）：定时抓栏目页 / RSS / 接口的最新内容，再用项目关键词匹配。
  */
-export type SourceType = "so360" | "deepseek" | "bili" | "weibo" | "local" | "api" | "rss" | "html" | "json";
+export type SourceType = "so360" | "deepseek" | "bili" | "weibo" | "local" | "api" | "rss" | "html" | "json" | "paper" | "weibo_user";
 export type SourceMode = "search" | "feed";
 
 export const SOURCE_TYPES: Record<SourceType, { label: string; mode: SourceMode; description: string }> = {
@@ -48,6 +79,8 @@ export const SOURCE_TYPES: Record<SourceType, { label: string; mode: SourceMode;
   rss: { label: "RSS 订阅", mode: "feed", description: "定时抓取 RSS / Atom，用项目关键词匹配" },
   html: { label: "网页栏目", mode: "feed", description: "定时抓取栏目列表页（CSS 选择器），用项目关键词匹配" },
   json: { label: "JSON 列表接口", mode: "feed", description: "定时请求返回列表的接口，用项目关键词匹配" },
+  paper: { label: "数字报（报纸电子版）", mode: "feed", description: "按日期逐版读取报纸电子版（人民日报、经济日报等），可补采历史日期，原文链接可核验" },
+  weibo_user: { label: "微博账号", mode: "feed", description: "按账号读取官方媒体、政务微博的发文（可按关键词和日期补采历史），需要微博 Cookie" },
 };
 
 /** 界面上怎么称呼一个信息源：「接口推送」「手动补录」虽然类型是 local，但不是本机采集器。 */
@@ -55,6 +88,7 @@ export function sourceKindText(s: { type: SourceType; config: Record<string, unk
   if (s.type === "local") {
     if (s.config.site === "push") return { type: "接口推送", mode: "外部系统推送进来" };
     if (s.config.site === "manual") return { type: "手动补录", mode: "在后台手动录入" };
+    if (s.config.site === "import") return { type: "数据导入", mode: "导入 Excel / CSV" };
     return { type: "本机采集器", mode: s.config.site === "ctrip" ? "按项目里的景点页读取点评" : "采集器采集后回传" };
   }
   return { type: SOURCE_TYPES[s.type].label, mode: SOURCE_TYPES[s.type].mode === "search" ? "搜索型" : `订阅型，每 ${s.intervalHours} 小时` };
@@ -235,8 +269,46 @@ export type ProjectView = ProjectInput & {
  * 舆情条目
  * ------------------------------------------------------------------ */
 
-/** 互动量；rating 是点评的游客打分（1–5，携程等），不算互动量 */
+/**
+ * 互动数据（采集时平台公开显示的数字）：views 阅读 / 曝光 / 播放量（各平台叫法不同，统一叫阅读量），
+ * likes 点赞、comments 评论、shares 转发 / 分享、collects 收藏；平台没有的字段不填，统计时按 0 算。
+ * rating 是点评的游客打分（1–5，携程等），不算互动量。
+ */
 export type Metrics = { likes?: number; comments?: number; shares?: number; views?: number; collects?: number; rating?: number };
+
+/** 统一口径后的传播数据（见 tibet/metrics.ts）：没有的按 0 */
+export type Spread = {
+  /** 阅读量（阅读 / 曝光 / 播放） */
+  reads: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  collects: number;
+  /** 互动量 = 转发 + 评论 + 收藏（+ 点赞，默认计入，可在「西藏专项设置」里改） */
+  interactions: number;
+  /** 全网转载：其它网站上标题相同的报道条数（新闻、数字报的「转载量」） */
+  reprints: number;
+};
+
+/** 内容的地市、发布媒体、体裁等标注（入库时自动标注，可人工修改） */
+export type ItemTags = {
+  /** 主要归属地市；「全域」= 说的是西藏整体或涉及多个地市；null = 没提到西藏地名 */
+  region: RegionTag | null;
+  /** 提到的全部地市 */
+  regions: Region[];
+  /** 发布媒体（官方媒体库里匹配到的），例如「人民日报」 */
+  media: string | null;
+  mediaLevel: MediaLevel | null;
+  genre: Genre | null;
+  /** 版面 / 栏目（数字报：「01版：要闻」） */
+  section: string | null;
+  /** 命中的风险子类（关键词库「风险主题词」「风险补充词」） */
+  riskTags: string[];
+  /** 是否重磅稿件（人工标注优先，否则按规则判断） */
+  heavy: boolean;
+  /** 人工改过的字段 */
+  manual: ("region" | "media" | "genre" | "heavy")[];
+};
 
 export type MentionItem = {
   id: number;
@@ -253,6 +325,8 @@ export type MentionItem = {
   imageUrl: string | null;
   metrics: Metrics;
   contentStatus: string;
+  tags: ItemTags;
+  spread: Spread;
 };
 
 export type MentionView = {
@@ -284,6 +358,8 @@ export type MentionView = {
   effective: { score: number | null; label: SentimentLabel | null; relevant: boolean | null };
   /** 同一项目里标题相同的其他报道（转载）条数 */
   dupCount: number;
+  /** 舆情等级（负面按传播数据分 Ⅰ–Ⅳ 级，正面为「正面典型」，中性和待研判为 null） */
+  level: OpinionLevel | null;
   /** 哪一轮采集带来的（规则补录等没有） */
   runId: number | null;
   /** 被人工删除的时间（回收站里的条目才有） */
@@ -346,6 +422,12 @@ export type MentionFilter = {
   sort?: "published" | "matched" | "score";
   runId?: number;
   aiStatus?: AiStatus;
+  /** 地市（「全域」= 说西藏整体的） */
+  region?: RegionTag;
+  /** 发布媒体名称；"*" = 任一官方媒体 */
+  media?: string;
+  level?: OpinionLevel;
+  heavy?: boolean;
 };
 
 /** 内容库：所有采集到的原始内容（包括没有命中任何项目的） */
@@ -863,3 +945,262 @@ export type AlertsResponse = {
   /** 勾选了「系统预警」的启用渠道 */
   channels: { id: number; name: string }[];
 };
+
+/* ------------------------------------------------------------------ *
+ * 西藏文旅专项：地市、官方媒体、体裁、舆情等级、专报
+ * ------------------------------------------------------------------ */
+
+/** 西藏七地市 */
+export const REGIONS = ["拉萨", "日喀则", "昌都", "林芝", "山南", "那曲", "阿里"] as const;
+export type Region = (typeof REGIONS)[number];
+export const REGION_FULL: Record<Region, string> = { 拉萨: "拉萨市", 日喀则: "日喀则市", 昌都: "昌都市", 林芝: "林芝市", 山南: "山南市", 那曲: "那曲市", 阿里: "阿里地区" };
+/** 地市标签：七地市或「全域」（说的是西藏整体，或同时涉及多个地市） */
+export type RegionTag = Region | "全域";
+export const REGION_TAGS: RegionTag[] = [...REGIONS, "全域"];
+
+export function isRegion(v: unknown): v is Region {
+  return typeof v === "string" && (REGIONS as readonly string[]).includes(v);
+}
+export function isRegionTag(v: unknown): v is RegionTag {
+  return v === "全域" || isRegion(v);
+}
+
+/** 体裁 */
+export const GENRES = ["消息", "通讯", "评论", "访谈", "图片", "图文", "短视频", "直播", "专题"] as const;
+export type Genre = (typeof GENRES)[number];
+export function isGenre(v: unknown): v is Genre {
+  return typeof v === "string" && (GENRES as readonly string[]).includes(v);
+}
+
+/** central 中央媒体；regional 区内媒体（西藏日报、西藏广播电视台……）；gov 政务新媒体（西藏发布、西藏文旅……）；other 其他媒体 */
+export type MediaLevel = "central" | "regional" | "gov" | "other";
+export const MEDIA_LEVEL_TEXT: Record<MediaLevel, string> = { central: "中央媒体", regional: "区内媒体", gov: "政务新媒体", other: "其他媒体" };
+export function isMediaLevel(v: unknown): v is MediaLevel {
+  return v === "central" || v === "regional" || v === "gov" || v === "other";
+}
+
+/** 官方媒体的平台账号。微博填 uid 才能按账号补采历史；其它平台按账号名识别 */
+export type MediaAccount = { platform: Platform; name: string; uid?: string };
+
+/**
+ * 官方媒体库的一项：一家媒体（媒体集团）在各平台、各网站的名称。
+ * aliases：账号名 / 来源名（作者或来源等于它、或以它开头即算这家媒体）；domains：官网、客户端、数字报的域名。
+ */
+export type MediaEntry = { name: string; level: MediaLevel; aliases: string[]; domains: string[]; accounts: MediaAccount[]; enabled: boolean };
+
+/**
+ * 舆情等级（《舆情需求数据清单》）：
+ *   l1 Ⅰ级·重大扩散型（特级）  单平台阅读超 10 万 / 转发超 5000 / 评论超 2000
+ *   l2 Ⅱ级·区内突发负面（一级） 阅读 1–10 万 / 转发 500–5000 / 评论 200–2000
+ *   l3 Ⅲ级·隐性潜在风险（二级） 低于一级阈值的负面
+ *   l4 Ⅳ级·文旅服务诉求（常规） 只在投诉、点评等渠道，传播范围窄
+ *   positive 正面典型（常态化梳理，传播数据不限）
+ */
+export type OpinionLevel = "l1" | "l2" | "l3" | "l4" | "positive";
+export const OPINION_LEVELS: OpinionLevel[] = ["l1", "l2", "l3", "l4", "positive"];
+export const OPINION_LEVEL_TEXT: Record<OpinionLevel, string> = {
+  l1: "Ⅰ级·重大扩散",
+  l2: "Ⅱ级·区内突发",
+  l3: "Ⅲ级·潜在风险",
+  l4: "Ⅳ级·服务诉求",
+  positive: "正面典型",
+};
+export function isOpinionLevel(v: unknown): v is OpinionLevel {
+  return typeof v === "string" && (OPINION_LEVELS as string[]).includes(v);
+}
+
+export type LevelThreshold = { reads: number; shares: number; comments: number };
+
+export type TibetRules = {
+  /** 互动量是否计入点赞（默认计入，与以往报告口径一致；关掉后互动量 = 转发 + 评论 + 收藏） */
+  interactionsIncludeLikes: boolean;
+  levels: {
+    l1: LevelThreshold;
+    l2: LevelThreshold;
+    /** 这些平台上的负面且没达到一级阈值的，算Ⅳ级（文旅服务诉求） */
+    routinePlatforms: Platform[];
+  };
+  /** 重磅稿件：官方媒体的头版 / 要闻版稿件，或传播数据达到其一 */
+  heavy: { frontPage: boolean; reads: number; interactions: number; shares: number; reprints: number };
+};
+
+/** 报头与专报默认项 */
+export type TibetReportSettings = {
+  /** 编发单位，例如「西藏自治区文化和旅游厅」 */
+  org: string;
+  /** 监测部门，例如「文化融合发展处」 */
+  dept: string;
+  /** 报送范围 */
+  recipients: string;
+  /** 下一期的期号 */
+  issueNext: Record<ReportKind, number>;
+  /** 专题监测（日报、周报里的「冬游西藏」一节）：名称和关键词，名称为空则不出这一节 */
+  topicName: string;
+  topicWords: string[];
+  /** 统计哪些项目（null = 全部项目） */
+  projectIds: number[] | null;
+  /** 定时生成：日报每天 hour 点生成前一天的；周报每周 weekday（1 = 周一）生成截至前一天的 7 天；月报每月 1 日生成上个月的 */
+  schedule: { daily: boolean; weekly: boolean; monthly: boolean; hour: number; weekday: number };
+};
+
+export type TibetSettings = {
+  rules: TibetRules;
+  report: TibetReportSettings;
+  media: MediaEntry[];
+  /** 自定义的地市词（景区、乡镇、别称……），和内置地名一起用于判断地市 */
+  regionTerms: Record<Region, string[]>;
+};
+
+/* ---------- 报告（日报 / 周报 / 月报 / 专报） ---------- */
+
+export type ReportKind = "daily" | "weekly" | "monthly" | "special";
+export const REPORT_KIND_TEXT: Record<ReportKind, string> = { daily: "日报", weekly: "周报", monthly: "月报", special: "专报" };
+
+/** 报告里的一条舆情（表格行） */
+export type ReportRow = {
+  mentionId: number;
+  itemId: number;
+  title: string;
+  url: string;
+  platform: Platform;
+  /** 发布媒体（官方媒体）或来源名称 / 账号 */
+  source: string;
+  media: string | null;
+  author: string | null;
+  publishedAt: string;
+  region: RegionTag | null;
+  regions: Region[];
+  /** 表格里标题前的标签：地市、「全域」或风险子类（文化、安全……） */
+  tag: string | null;
+  label: SentimentLabel | "pending";
+  level: OpinionLevel | null;
+  genre: Genre | null;
+  heavy: boolean;
+  summary: string;
+  spread: Spread;
+};
+
+export type ReportCounts = { total: number; positive: number; neutral: number; negative: number; pending: number };
+
+export type ReportStat = { key: string; label: string; count: number; positive: number; negative: number };
+
+export type ReportSection = { heading: string; body: string };
+
+export type ReportParams = {
+  /** 统计区间（北京时间，含首尾两天） */
+  startDay: string;
+  endDay: string;
+  projectIds: number[] | null;
+  /** 专报：只统计官方媒体（媒体名；空数组 = 全部官方媒体） */
+  media?: string[];
+  /** 专报：只统计这些平台（空 = 全部） */
+  platforms?: Platform[];
+  /** 专报主题（标题里「“官方媒体发布西藏文旅”相关舆情」那一句），例如「官方媒体发布西藏文旅」 */
+  subject?: string;
+  /** 只统计重磅稿件 */
+  heavyOnly?: boolean;
+  /** 每张表最多列几条 */
+  topN?: number;
+  /** 定时生成的 */
+  scheduled?: boolean;
+};
+
+export type ReportContent = {
+  kind: ReportKind;
+  params: ReportParams;
+  org: string;
+  dept: string;
+  recipients: string;
+  issueNo: number;
+  /** 印发日期（北京时间） */
+  issueDay: string;
+  /** 「2026年12月9日00:00:00~2026年12月9日23:59:59」「2026年11月30日至12月6日」 */
+  rangeText: string;
+  counts: ReportCounts;
+  previous: ReportCounts | null;
+  /** 高频报道媒体 / 渠道 TOP10 */
+  topChannels: ReportStat[];
+  platforms: ReportStat[];
+  regions: ReportStat[];
+  /** 专报：按发布媒体、按月 */
+  media: ReportStat[];
+  months: ReportStat[];
+  negatives: ReportRow[];
+  positives: ReportRow[];
+  /** 没有负面的地市（日报表格里列「无本地新发文旅相关舆情信息」） */
+  quietRegions: Region[];
+  /** 政务舆情：官方发布的通知公告（周报） */
+  notices: ReportRow[];
+  topic: { name: string; total: number; negative: number; positive: number; rows: ReportRow[]; text: string } | null;
+  /** 专报：全部稿件明细 */
+  rows: ReportRow[];
+  lead: string;
+  /** 总体态势的几段话 */
+  overview: string[];
+  /** 重点舆情问题分析 */
+  analysis: ReportSection[];
+  /** 分区域负面热点（月报） */
+  regionHotspots: { region: Region; points: string[] }[];
+  /** 传播特征研判（月报） */
+  features: string[];
+  /** 风险研判：短期 / 中长期 / 总体判断（日报）；或高 / 中 / 一般风险（月报） */
+  risks: ReportSection[];
+  /** 总结与建议、工作建议 */
+  suggestions: ReportSection[];
+  writer: "ai" | "rule";
+  aiError: string | null;
+};
+
+export type ReportView = {
+  id: number;
+  kind: ReportKind;
+  title: string;
+  issueNo: number;
+  startDay: string;
+  endDay: string;
+  status: BriefStatus;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+  aiModel: string | null;
+  params: ReportParams;
+  content: ReportContent | null;
+};
+
+export type ReportSummary = Omit<ReportView, "content"> & { counts: ReportCounts | null };
+
+/* ---------- 关键词库 ---------- */
+
+/**
+ * 关键词库的类别角色：
+ *   subject 主体名称词、scenic 景区线路词、region 区域词 —— 西藏的实体，命中即收录；
+ *   combo 主体组合词（规则串）—— 命中即收录；
+ *   topic 业务、业态、日常监测词 —— 和区域词组合（区域词 && 主题词）；
+ *   risk 风险词 —— 和区域词组合，并给内容打风险子类标签；
+ *   exclude 排除词与消歧规则。
+ */
+export type KeywordRole = "subject" | "scenic" | "region" | "combo" | "topic" | "risk" | "exclude";
+export const KEYWORD_ROLE_TEXT: Record<KeywordRole, string> = {
+  subject: "主体词（命中即收录）",
+  scenic: "景区线路词（命中即收录）",
+  region: "区域词（与主题词、风险词组合）",
+  combo: "组合规则（命中即收录）",
+  topic: "主题词（与区域词组合）",
+  risk: "风险词（与区域词组合，打风险标签）",
+  exclude: "排除规则",
+};
+
+export type KeywordTerm = {
+  term: string;
+  /** 子类 / 组别，例如「市场秩序」「5A景区及创建名单」 */
+  group: string;
+  note: string;
+  /** 所在地市（景区线路词、区域词）：用于判断地市 */
+  region: Region | null;
+  /** 风险优先级（最高 / 高 / 中 / 内部专用） */
+  priority: string;
+};
+
+export type KeywordCategory = { id: string; name: string; role: KeywordRole; enabled: boolean; terms: KeywordTerm[] };
+
+export type KeywordLibrary = { name: string; importedAt: string | null; updatedAt: string | null; categories: KeywordCategory[] };

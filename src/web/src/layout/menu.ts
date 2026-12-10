@@ -4,7 +4,12 @@
 import type { LucideIcon } from "lucide-react";
 import {
   Bot,
+  BookMarked,
   ClipboardList,
+  FileBarChart,
+  FileSpreadsheet,
+  MountainSnow,
+  Settings2,
   Database,
   FileText,
   FolderKanban,
@@ -62,6 +67,17 @@ export function buildMenu(projects: ProjectView[]): MenuNode[] {
         { key: "monitor-projects", title: "监测项目", icon: FolderKanban, children: [...projectNodes, { key: "project-new", title: "新建项目", icon: Plus, path: "/new" }] },
         { key: "projects", title: "项目管理", icon: ListChecks, path: "/projects" },
         { key: "briefs", title: "舆情简报", icon: FileText, path: "/briefs" },
+      ],
+    },
+    {
+      key: "tibet",
+      title: "西藏专项",
+      icon: MountainSnow,
+      children: [
+        { key: "reports", title: "报告中心", icon: FileBarChart, path: "/reports" },
+        { key: "dataTools", title: "数据导出与补齐", icon: FileSpreadsheet, path: "/data" },
+        { key: "keywords", title: "关键词库", icon: BookMarked, path: "/keywords" },
+        { key: "tibetSettings", title: "专项设置", icon: Settings2, path: "/tibet" },
       ],
     },
     {

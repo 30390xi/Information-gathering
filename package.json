@@ -1,6 +1,6 @@
 {
   "name": "yuqing-monitor",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -43,5 +43,5 @@
       "esbuild"
     ]
   },
-  "description": "分项目的景区 / 文旅舆情监测系统：定时采集、AI 情感研判、开放接口"
+  "description": "分项目的景区 / 文旅舆情监测系统：定时采集、AI 情感研判、开放接口；西藏文旅专项（地市、官方媒体、舆情等级、日报 / 周报 / 月报 / 专报）"
 }

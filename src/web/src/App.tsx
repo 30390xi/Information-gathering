@@ -21,6 +21,10 @@ import { ApiPage } from "./pages/ApiPage.tsx";
 import { SettingsPage } from "./pages/Settings.tsx";
 import { BriefDetail, BriefsPage } from "./pages/Briefs.tsx";
 import { DisplayMode } from "./pages/Display.tsx";
+import { ReportDetail, ReportsPage } from "./pages/Reports.tsx";
+import { DataToolsPage } from "./pages/DataTools.tsx";
+import { KeywordLibraryPage } from "./pages/KeywordLibrary.tsx";
+import { TibetSettingsPage } from "./pages/TibetSettings.tsx";
 
 type ProjectsCtx = { projects: ProjectView[]; reload: () => Promise<void>; loading: boolean };
 const ProjectsContext = createContext<ProjectsCtx>({ projects: [], reload: async () => undefined, loading: true });
@@ -128,6 +132,7 @@ function breadcrumbs(menu: MenuNode[], route: Route, projects: ProjectView[]): C
   }
   if (route.name === "sourceEdit") extra.push({ title: "编辑信息源" });
   if (route.name === "brief") extra.push({ title: "简报详情" });
+  if (route.name === "report") extra.push({ title: "报告详情" });
   return [home, ...trail, ...extra];
 }
 
@@ -175,6 +180,16 @@ function Page({ route, query }: { route: Exclude<Route, { name: "display" }>; qu
       return <ApiPage />;
     case "settings":
       return <SettingsPage key={route.section} section={route.section} />;
+    case "reports":
+      return <ReportsPage />;
+    case "report":
+      return <ReportDetail key={route.id} id={route.id} />;
+    case "dataTools":
+      return <DataToolsPage />;
+    case "keywords":
+      return <KeywordLibraryPage />;
+    case "tibetSettings":
+      return <TibetSettingsPage />;
   }
 }
 

@@ -81,6 +81,17 @@ export function toOpenMention(m: MentionView, content?: string) {
     manualScore: m.manual.score,
     terms: m.terms,
     metrics: m.item.metrics,
+    /** 统一口径的传播数据：阅读量、点赞、评论、转发、收藏、互动量、转载量（平台没有的为 0） */
+    spread: m.item.spread,
+    region: m.item.tags.region,
+    regions: m.item.tags.regions,
+    media: m.item.tags.media,
+    mediaLevel: m.item.tags.mediaLevel,
+    genre: m.item.tags.genre,
+    section: m.item.tags.section,
+    riskTags: m.item.tags.riskTags,
+    heavy: m.item.tags.heavy,
+    level: m.level,
     dupCount: m.dupCount,
     deleted: Boolean(m.deletedAt),
   };

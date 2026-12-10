@@ -116,7 +116,7 @@ export function saveArticle(itemId: number, a: FetchedArticle): void {
   tx(() => {
     run(
       `UPDATE items SET content_status = 'ok', content_attempts = content_attempts + 1,
-         published_at = COALESCE(published_at, ?), site_name = COALESCE(site_name, ?) WHERE id = ?`,
+         published_at = COALESCE(published_at, ?), site_name = COALESCE(site_name, ?), tags_v = 0 WHERE id = ?`,
       a.publishedAt, a.siteName, itemId,
     );
     saveItemContent(itemId, a.content);
