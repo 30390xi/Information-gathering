@@ -90,7 +90,7 @@ export function Sidebar({
         className={cx("sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-sb-line bg-sb text-sb-text transition-[width] duration-200 lg:flex print:!hidden", collapsed ? "w-14" : "w-56")}
       >
         <Brand collapsed={collapsed} />
-        <nav className="no-scrollbar flex-1 overflow-x-hidden overflow-y-auto py-1">{collapsed ? <Rail nodes={menu} {...tree} /> : <Tree nodes={menu} depth={0} {...tree} />}</nav>
+        <nav className="no-scrollbar flex-1 overflow-x-hidden overflow-y-auto py-2">{collapsed ? <Rail nodes={menu} {...tree} /> : <Tree nodes={menu} depth={0} {...tree} />}</nav>
         <div className="shrink-0 border-t border-sb-line">
           <button
             type="button"
@@ -123,7 +123,7 @@ export function Sidebar({
                 <X className="size-4" aria-hidden />
               </button>
             </div>
-            <nav className="no-scrollbar flex-1 overflow-y-auto py-1">
+            <nav className="no-scrollbar flex-1 overflow-y-auto py-2">
               <Tree nodes={menu} depth={0} {...tree} onNavigate={onCloseMobile} />
             </nav>
             <div className="shrink-0 border-t border-sb-line px-4 py-2.5 font-mono text-[11px] text-sb-muted/75">v{__APP_VERSION__}</div>
@@ -176,7 +176,7 @@ function StatusDot({ status }: { status: string }) {
 
 function Tree({ nodes, depth, ...props }: TreeProps & { nodes: MenuNode[]; depth: number }) {
   return (
-    <ul className="list-none p-0">
+    <ul className={cx("list-none p-0", depth === 0 ? "space-y-1" : "space-y-0.5")}>
       {nodes.map((n) => (
         <Node key={n.key} node={n} depth={depth} {...props} />
       ))}
@@ -186,51 +186,120 @@ function Tree({ nodes, depth, ...props }: TreeProps & { nodes: MenuNode[]; depth
 
 function Node({ node, depth, activeKey, open, toggle, onNavigate }: TreeProps & { node: MenuNode; depth: number }) {
   const Icon = node.icon;
-  const pad = { paddingLeft: 16 + depth * 18 };
+  // 按层级阶梯式缩进：在 mx-2 胶囊内部，一级 10px、二级 26px、三级 42px
+  const pad = { paddingLeft: 10 + depth * 16 };
+  // 子菜单竖向层级引导线：对齐父级图标中心
+  const guideLeft = 18 + depth * 16;
+
   if (node.children) {
     const isOpen = open.has(node.key);
     const inside = containsKey(node, activeKey);
+    const isTop = depth === 0;
     return (
-      <li>
-        <button
-          type="button"
-          aria-expanded={isOpen}
-          onClick={() => toggle(node.key)}
-          style={pad}
-          className={cx("flex h-11 w-full items-center gap-2.5 pr-3 text-left text-[14px] transition-colors hover:bg-sb-hover", inside ? "text-white" : "text-sb-text")}
-        >
-          {Icon ? <Icon className="size-4 shrink-0" aria-hidden /> : <span className="size-4 shrink-0" />}
-          <span className="min-w-0 flex-1 truncate">{node.title}</span>
-          <ChevronDown className={cx("size-3.5 shrink-0 text-sb-muted transition-transform duration-200", !isOpen && "-rotate-90")} aria-hidden />
-        </button>
+      <li className={cx(isTop && isOpen && "pb-1")}>
+        <div className="px-2">
+          <button
+            type="button"
+            aria-expanded={isOpen}
+            onClick={() => toggle(node.key)}
+            style={pad}
+            className={cx(
+              "group relative flex w-full items-center gap-2.5 rounded-md pr-2.5 text-left transition-colors",
+              isTop ? "h-10 text-[14px] font-medium tracking-[0.01em]" : "h-9 text-[13px] font-medium",
+              inside
+                ? "text-white hover:bg-sb-hover/80"
+                : isOpen
+                  ? isTop
+                    ? "text-white hover:bg-sb-hover/80"
+                    : "text-sb-text hover:bg-sb-hover/80"
+                  : isTop
+                    ? "text-sb-text hover:bg-sb-hover/80 hover:text-white"
+                    : "text-sb-text-2 hover:bg-sb-hover/80 hover:text-white",
+            )}
+          >
+            {Icon ? (
+              <Icon
+                className={cx(
+                  "shrink-0 transition-colors",
+                  isTop ? "size-[17px]" : "size-[15px]",
+                  inside ? "text-sb-active" : isOpen ? "text-sb-text-2" : "text-sb-muted group-hover:text-sb-text-2",
+                )}
+                aria-hidden
+              />
+            ) : (
+              <span className={cx("shrink-0", isTop ? "size-[17px]" : "size-[15px]")} />
+            )}
+            <span className="min-w-0 flex-1 truncate">{node.title}</span>
+            <ChevronDown
+              className={cx(
+                "size-3.5 shrink-0 transition-transform duration-200",
+                inside || isOpen ? "text-sb-text-3" : "text-sb-muted/80 group-hover:text-sb-text-3",
+                !isOpen && "-rotate-90",
+              )}
+              aria-hidden
+            />
+          </button>
+        </div>
         <div className={cx("grid transition-[grid-template-rows] duration-200", isOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]")} inert={!isOpen}>
-          <div className="overflow-hidden bg-sb-sub">
+          <div className={cx("relative overflow-hidden", isTop && "mt-0.5 bg-sb-sub/85 py-1")}>
+            <span aria-hidden className="pointer-events-none absolute top-1 bottom-1 w-px bg-sb-guide" style={{ left: guideLeft }} />
             <Tree nodes={node.children} depth={depth + 1} activeKey={activeKey} open={open} toggle={toggle} onNavigate={onNavigate} />
           </div>
         </div>
       </li>
     );
   }
+
   const active = node.key === activeKey;
+  const isTop = depth === 0;
+  const isDeep = depth >= 2;
   return (
-    <li>
+    <li className="px-2">
       <a
         href={`#${node.path}`}
         aria-current={active ? "page" : undefined}
         onClick={onNavigate}
         style={pad}
         className={cx(
-          "relative flex h-10 items-center gap-2.5 pr-3 text-[14px] no-underline transition-colors hover:bg-sb-hover",
-          active ? "bg-sb-hover font-medium text-sb-active" : node.dim ? "text-sb-muted" : "text-sb-text",
+          "group relative flex items-center gap-2.5 rounded-md pr-2.5 no-underline transition-colors",
+          isTop ? "h-10 text-[14px] font-medium tracking-[0.01em]" : isDeep ? "h-8.5 text-[13px]" : "h-9 text-[13.5px]",
+          active
+            ? "bg-sb-active-bg font-medium text-sb-active"
+            : node.dim
+              ? "text-sb-muted hover:bg-sb-hover/70 hover:text-sb-text-2"
+              : isTop
+                ? "text-sb-text hover:bg-sb-hover/80 hover:text-white"
+                : isDeep
+                  ? "text-sb-text-3 hover:bg-sb-hover/75 hover:text-sb-text"
+                  : "text-sb-text-2 hover:bg-sb-hover/80 hover:text-white",
         )}
       >
-        {active && <span aria-hidden className="absolute inset-y-1 left-0 w-[3px] rounded-r bg-sb-active" />}
-        {node.status ? <StatusDot status={node.status} /> : Icon ? <Icon className="size-4 shrink-0" aria-hidden /> : <span className="size-4 shrink-0" />}
+        {active && <span aria-hidden className="absolute inset-y-1.5 left-0 w-[3px] rounded-r-full bg-sb-active" />}
+        {node.status ? (
+          <StatusDot status={node.status} />
+        ) : Icon ? (
+          <Icon
+            className={cx(
+              "shrink-0 transition-colors",
+              isTop ? "size-[17px]" : isDeep ? "size-3.5" : "size-[15px]",
+              active ? "text-sb-active" : "text-sb-muted group-hover:text-sb-text-2",
+            )}
+            aria-hidden
+          />
+        ) : (
+          <span className={cx("shrink-0", isTop ? "size-[17px]" : isDeep ? "size-3.5" : "size-[15px]")} />
+        )}
         <span className="min-w-0 flex-1 truncate">{node.title}</span>
         {node.running ? (
-          <LoaderCircle className="size-3.5 shrink-0 animate-spin text-sb-muted" aria-label="采集中" />
+          <LoaderCircle className="size-3.5 shrink-0 animate-spin text-sb-active" aria-label="采集中" />
         ) : node.badge ? (
-          <span className="tnum shrink-0 rounded-full bg-white/10 px-1.5 text-[11px] leading-[18px] text-sb-text" title={`${node.badge} 条未读`}>
+          <span
+            className={cx(
+              "tnum shrink-0 rounded-full px-1.5 text-[11px] leading-[18px]",
+              active ? "bg-sky-400/20 text-sb-active" : "bg-white/10 text-sb-text-2",
+            )}
+            title={`${node.badge} 条未读`}
+          >
             {node.badge > 99 ? "99+" : node.badge}
           </span>
         ) : null}
@@ -267,14 +336,18 @@ function Rail({ nodes, ...props }: TreeProps & { nodes: MenuNode[] }) {
   }, [fly]);
 
   return (
-    <ul ref={listRef} className="list-none p-0">
+    <ul ref={listRef} className="list-none space-y-1 p-0">
       {nodes.map((n) => {
         const Icon = n.icon;
         const inside = containsKey(n, props.activeKey);
-        const itemClass = cx("relative grid h-11 w-full place-items-center transition-colors hover:bg-sb-hover", inside ? "text-sb-active" : "text-sb-text");
+        const itemClass = cx(
+          "relative grid h-10 w-full place-items-center rounded-md transition-colors",
+          inside ? "bg-sb-active-bg text-sb-active" : "text-sb-muted hover:bg-sb-hover/80 hover:text-white",
+        );
         return (
           <li
             key={n.key}
+            className="px-1.5"
             // 只认真正的鼠标悬停：触屏点按后浏览器会补发一串模拟鼠标事件（包括移回原光标处的 mouseout），
             // 用 mouse 事件的话浮层刚打开就被关掉。触屏靠点按打开、点外面关闭。
             onPointerEnter={(e) => {
@@ -319,10 +392,10 @@ function Rail({ nodes, ...props }: TreeProps & { nodes: MenuNode[] }) {
             )}
             {n.children && fly?.key === n.key && (
               <div
-                className="no-scrollbar anim-fade fixed left-14 z-50 w-60 overflow-y-auto rounded-r-md border border-sb-line bg-sb py-1 shadow-xl"
+                className="no-scrollbar anim-fade fixed left-14 z-50 w-60 overflow-y-auto rounded-r-lg border border-sb-line bg-sb pb-1.5 shadow-xl"
                 style={{ top: fly.top, maxHeight: `calc(100dvh - ${fly.top + 8}px)` }}
               >
-                <p className="px-4 pt-1.5 pb-1 text-[12px] text-sb-muted">{n.title}</p>
+                <p className="mb-1 border-b border-sb-line px-4 py-2 text-[12px] font-medium tracking-wide text-sb-text-2">{n.title}</p>
                 <Tree nodes={n.children} depth={0} {...props} onNavigate={() => setFly(null)} />
               </div>
             )}
