@@ -149,7 +149,17 @@ export function MentionRow({ m, onChange, onOpen, showProject = false }: { m: Me
           {corrected && <span className="text-ink-2">已人工校正</span>}
           {m.ai.status === "pending" && <span>等待 AI 研判</span>}
           {m.ai.status === "failed" && <span className="text-high">研判失败</span>}
-          {m.via === "manual" ? <span>手动补录</span> : m.via === "page" ? <span>景点页点评</span> : m.terms.length > 0 && <span>命中「{m.terms.join("」「")}」</span>}
+          {m.via === "manual" ? (
+            <span>手动补录</span>
+          ) : m.via === "page" ? (
+            <span>景点页点评</span>
+          ) : (
+            m.terms.length > 0 && (
+              <span>
+                命中「{m.terms.slice(0, 6).map((t) => (t.length > 36 ? `${t.slice(0, 36)}…` : t)).join("」「")}」{m.terms.length > 6 ? ` 等 ${m.terms.length} 项` : ""}
+              </span>
+            )
+          )}
         </div>
       </div>
     </li>
@@ -524,7 +534,9 @@ export function MentionDrawer({
                 {m.via === "rematch" ? "（规则调整后补录）" : ""}
                 {m.via === "manual" && m.item.sourceId !== "manual" ? "（手动补录到本项目）" : ""}
               </Meta>
-              <Meta label="命中词">{m.terms.length ? m.terms.join("、") : m.via === "manual" ? "手动补录，不按关键词" : m.via === "page" ? "来自本项目的点评页面，不按关键词" : "–"}</Meta>
+              <Meta label="命中词">
+                {m.terms.length ? m.terms.map((t) => (t.length > 48 ? `${t.slice(0, 48)}…` : t)).join("、") : m.via === "manual" ? "手动补录，不按关键词" : m.via === "page" ? "来自本项目的点评页面，不按关键词" : "–"}
+              </Meta>
               {m.item.metrics.rating !== undefined && <Meta label="游客打分">{m.item.metrics.rating} 分（满分 5 分）</Meta>}
               <Meta label="传播数据">
                 阅读 {fmtNum(m.item.spread.reads)}，互动 {fmtNum(m.item.spread.interactions)}

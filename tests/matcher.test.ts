@@ -81,3 +81,12 @@ test("上千个词也只扫描一遍（自动机）", () => {
   assert.ok(performance.now() - t0 < 2000, "200 条长文 2 秒内匹配完");
   assert.deepEqual(matchRule(r, { title: "游览布达拉宫" })?.terms, ["布达拉宫"]);
 });
+
+test("超长组合规则串命中时，terms 只记录文内实际出现的具体词组合", () => {
+  const regions = ["西藏", "拉萨", "林芝", "日喀则", "阿里", "那曲", "山南", "昌都", "雪域高原", "青藏高原"];
+  const topics = ["旅游", "文旅", "景区", "避雷", "堵车", "票价过高", "高反", "民宿"];
+  const hugeExpr = `(${regions.join(" || ")}) && (${topics.join(" || ")})`;
+  const r = rule(["西藏旅游", hugeExpr]);
+  assert.deepEqual(matchRule(r, { title: "去西藏旅游会不会想起这些糟心事情" })?.terms, ["西藏旅游", "西藏+旅游"]);
+  assert.deepEqual(matchRule(r, { title: "林芝一处民宿体验记录，景区人不多" })?.terms, ["林芝+景区", "林芝+民宿"]);
+});

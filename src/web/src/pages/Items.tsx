@@ -359,7 +359,9 @@ function ItemDrawer({ id, onClose }: { id: number | null; onClose: () => void })
                       <a href={`#/p/${m.projectId}/results`} className="font-medium text-ink no-underline hover:underline">
                         {m.projectName}
                       </a>
-                      <p className="text-ink-3">{m.ai.summary || `命中「${m.terms.join("」「")}」`}</p>
+                      <p className="text-ink-3">
+                        {m.ai.summary || `命中「${m.terms.slice(0, 6).map((t) => (t.length > 36 ? `${t.slice(0, 36)}…` : t)).join("」「")}」`}
+                      </p>
                     </div>
                   </li>
                 ))}

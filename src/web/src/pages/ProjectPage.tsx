@@ -102,12 +102,22 @@ export function ProjectHeader({ project: p, tab, onChanged }: { project: Project
           </div>
           <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-ink-2">
             <span className="text-ink-3">关键词</span>
-            {p.keywords.map((k) => (
-              <span key={k} className="rounded bg-sign-wash px-1.5 py-0.5 text-ink">
-                {k}
+            {p.keywords.slice(0, 8).map((k) => (
+              <span key={k} className="rounded bg-sign-wash px-1.5 py-0.5 text-ink" title={k.length > 24 ? k.slice(0, 200) : undefined}>
+                {k.length > 24 ? `${k.slice(0, 24)}…` : k}
               </span>
             ))}
-            {p.excludeWords.length > 0 && <span className="ml-1 text-ink-3">排除 {p.excludeWords.join("、")}</span>}
+            {p.keywords.length > 8 && (
+              <a href={`#/p/${p.id}/edit`} className="text-ink-3 no-underline hover:text-ink hover:underline">
+                等 {p.keywords.length} 条
+              </a>
+            )}
+            {p.excludeWords.length > 0 && (
+              <span className="ml-1 text-ink-3">
+                排除 {p.excludeWords.slice(0, 3).map((w) => (w.length > 20 ? `${w.slice(0, 20)}…` : w)).join("、")}
+                {p.excludeWords.length > 3 ? ` 等 ${p.excludeWords.length} 条` : ""}
+              </span>
+            )}
           </p>
           <p className="mt-1.5 text-[13px] text-ink-3">
             每 {p.intervalHours} 小时采集一次

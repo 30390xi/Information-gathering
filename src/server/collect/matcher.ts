@@ -255,6 +255,65 @@ export function entryMatches(entry: Entry, has: HasWord): boolean {
   return entry.expr ? evalExpr(entry.expr, has) : entry.terms.every(has);
 }
 
+const SHORT_RAW_LIMIT = 40;
+
+/** 超长规则串（如关键词库拼出的「(区域1 || …) && (主题1 || …)」）命中时，提取文内实际出现的具体词组合 */
+function explainExpr(e: Expr, has: HasWord): string[] {
+  switch (e.kind) {
+    case "words":
+      return e.words.every(has) ? [e.words.map((w) => w.raw).join("+")] : [];
+    case "not":
+      return !evalExpr(e.item, has) ? [""] : [];
+    case "or": {
+      const out: string[] = [];
+      for (const it of e.items) {
+        for (const h of explainExpr(it, has)) {
+          if (h && !out.includes(h)) out.push(h);
+          if (out.length >= 3) return out;
+        }
+      }
+      return out;
+    }
+    case "and": {
+      let acc: string[][] = [[]];
+      for (const it of e.items) {
+        const parts = explainExpr(it, has);
+        if (!parts.length) return [];
+        const nonEmpty = parts.filter(Boolean);
+        if (!nonEmpty.length) continue;
+        const next: string[][] = [];
+        for (const a of acc) {
+          for (const b of nonEmpty) {
+            if (next.length < 3) next.push([...a, b]);
+          }
+        }
+        acc = next;
+      }
+      return acc.map((list) => list.join("+")).filter(Boolean);
+    }
+  }
+}
+
+function matchedTermsOf(entry: Entry, has: HasWord): string[] {
+  if (!entryMatches(entry, has)) return [];
+  if (entry.expr && entry.raw.length > SHORT_RAW_LIMIT) {
+    const explained = explainExpr(entry.expr, has);
+    if (explained.length) return explained;
+  }
+  return [entry.raw];
+}
+
+function collectHits(entries: Entry[], has: HasWord, limit = 10): string[] {
+  const hits: string[] = [];
+  for (const e of entries) {
+    for (const t of matchedTermsOf(e, has)) {
+      if (!hits.includes(t)) hits.push(t);
+      if (hits.length >= limit) return hits;
+    }
+  }
+  return hits;
+}
+
 function hasFn(rule: Pick<CompiledRule, "ac" | "wordId">, texts: DocTexts): HasWord {
   const present = texts.present(rule);
   return (t) => {
@@ -268,8 +327,8 @@ export function matchRule(rule: CompiledRule, doc: MatchDoc | DocTexts, trustedQ
   const has = hasFn(rule, texts);
   if (rule.exclude.some((e) => entryMatches(e, has))) return null;
   if (rule.must.length && !rule.must.some((e) => entryMatches(e, has))) return null;
-  const hits = rule.keywords.filter((e) => entryMatches(e, has)).map((e) => e.raw);
-  if (hits.length) return { terms: hits.slice(0, 10), trusted: false };
+  const hits = collectHits(rule.keywords, has, 10);
+  if (hits.length) return { terms: hits, trusted: false };
   if (trustedQuery) return { terms: [trustedQuery], trusted: true };
   return null;
 }
@@ -278,7 +337,7 @@ export function matchRule(rule: CompiledRule, doc: MatchDoc | DocTexts, trustedQ
 export function keywordHits(rule: CompiledRule, doc: MatchDoc | DocTexts): string[] {
   const texts = doc instanceof DocTexts ? doc : new DocTexts(doc);
   const has = hasFn(rule, texts);
-  return rule.keywords.filter((e) => entryMatches(e, has)).map((e) => e.raw);
+  return collectHits(rule.keywords, has, 10);
 }
 
 /** 条目里要高亮的词：「九寨沟+门票」拆成两个词；规则串取其中要出现的词 */

@@ -379,7 +379,8 @@ export function ProjectEditor({ id }: { id: number | null }) {
                         {s.title}
                       </OriginLink>
                       <span className="text-[12px] text-ink-3">
-                        {s.siteName || PLATFORM_LABEL[s.platform as keyof typeof PLATFORM_LABEL] || ""} {fmtTime(s.publishedAt)} 命中「{s.terms.join("」「")}」
+                        {s.siteName || PLATFORM_LABEL[s.platform as keyof typeof PLATFORM_LABEL] || ""} {fmtTime(s.publishedAt)} 命中「
+                        {s.terms.slice(0, 6).map((t) => (t.length > 36 ? `${t.slice(0, 36)}…` : t)).join("」「")}」
                       </span>
                     </li>
                   ))}
