@@ -337,6 +337,15 @@
     white-space: pre-wrap;
     word-break: break-word;
   }
+
+  /* 隐藏滚动条但保留滚轮/触控滚动 */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 /*

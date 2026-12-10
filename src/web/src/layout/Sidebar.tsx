@@ -90,7 +90,7 @@ export function Sidebar({
         className={cx("sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-sb-line bg-sb text-sb-text transition-[width] duration-200 lg:flex print:!hidden", collapsed ? "w-14" : "w-56")}
       >
         <Brand collapsed={collapsed} />
-        <nav className="flex-1 overflow-x-hidden overflow-y-auto py-1">{collapsed ? <Rail nodes={menu} {...tree} /> : <Tree nodes={menu} depth={0} {...tree} />}</nav>
+        <nav className="no-scrollbar flex-1 overflow-x-hidden overflow-y-auto py-1">{collapsed ? <Rail nodes={menu} {...tree} /> : <Tree nodes={menu} depth={0} {...tree} />}</nav>
         <div className="shrink-0 border-t border-sb-line">
           <button
             type="button"
@@ -123,7 +123,7 @@ export function Sidebar({
                 <X className="size-4" aria-hidden />
               </button>
             </div>
-            <nav className="flex-1 overflow-y-auto py-1">
+            <nav className="no-scrollbar flex-1 overflow-y-auto py-1">
               <Tree nodes={menu} depth={0} {...tree} onNavigate={onCloseMobile} />
             </nav>
             <div className="shrink-0 border-t border-sb-line px-4 py-2.5 font-mono text-[11px] text-sb-muted/75">v{__APP_VERSION__}</div>
@@ -319,7 +319,7 @@ function Rail({ nodes, ...props }: TreeProps & { nodes: MenuNode[] }) {
             )}
             {n.children && fly?.key === n.key && (
               <div
-                className="anim-fade fixed left-14 z-50 w-60 overflow-y-auto rounded-r-md border border-sb-line bg-sb py-1 shadow-xl"
+                className="no-scrollbar anim-fade fixed left-14 z-50 w-60 overflow-y-auto rounded-r-md border border-sb-line bg-sb py-1 shadow-xl"
                 style={{ top: fly.top, maxHeight: `calc(100dvh - ${fly.top + 8}px)` }}
               >
                 <p className="px-4 pt-1.5 pb-1 text-[12px] text-sb-muted">{n.title}</p>
