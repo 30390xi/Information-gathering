@@ -504,7 +504,8 @@ export type OverviewResponse = {
     /** 主模型冷却中、正由备用模型研判时的说明 */
     aiDegraded: string | null;
     failingSources: { id: string; name: string; error: string | null }[];
-    collector: { lastSeenAt: string | null };
+    /** 本机采集器：最近一次联系、在线几台、一共登记了几台 */
+    collector: { lastSeenAt: string | null; online: number; total: number };
     scheduler: boolean;
     /** 配置了微博 Cookie 时的账号状态（到期提醒） */
     weibo: WeiboAccountStatus | null;
@@ -1008,12 +1009,75 @@ export type AlertView = {
 
 export type CollectorSiteStatus = { ok: boolean; error: string | null; at: string };
 
-/** 本机采集器的状态：取任务的时间、心跳（新版采集器每 10 分钟一次）、各平台的登录状态 */
-export type CollectorStatus = {
-  lastSeenAt: string | null;
+/**
+ * 一台本机采集器（每台运行采集器的电脑一条）：负责的平台、心跳（新版每 10 分钟一次）、各平台的登录状态、运行状态。
+ * legacy = 旧版脚本（没有本机编号，负责全部平台，没有心跳时只在每轮开始取任务时联系一次）。
+ */
+export type CollectorView = {
+  id: string;
+  legacy: boolean;
+  name: string;
+  /** windows / mac / linux（旧版脚本不报） */
+  os: string;
+  version: string;
+  /** app = 桌面版，cli = 命令行脚本 */
+  kind: string;
+  ip: string;
+  /** 用的哪个接入密钥（名称） */
+  keyName: string | null;
+  /** 负责的平台；null = 全部（旧版脚本） */
+  sites: CollectorSite[] | null;
+  siteStatus: Record<string, CollectorSiteStatus>;
   heartbeatAt: string | null;
   intervalMinutes: number | null;
-  sites: Record<string, CollectorSiteStatus>;
+  /** 最近一次联系（取任务、心跳、推送，取最晚的） */
+  lastSeenAt: string;
+  firstSeenAt: string;
+  online: boolean;
+  /** 多久没联系算离线（分钟） */
+  offlineAfterMinutes: number;
+  running: boolean;
+  paused: boolean;
+  nextRunAt: string | null;
+  intervalHours: number | null;
+};
+
+/** 下载安装包要用的 Node.js 运行环境：第一次下载时由服务器从镜像站下载并校验，之后缓存 */
+export type CollectorRuntimeState = {
+  status: "idle" | "preparing" | "ready" | "failed";
+  /** 正在做什么（下载 Windows 版运行环境…） */
+  step: string | null;
+  /** 0–100；不知道总大小时为 null */
+  percent: number | null;
+  error: string | null;
+  /** Node.js 版本，例如 v22.24.0 */
+  version: string | null;
+};
+
+export type CollectorPackageOs = "windows" | "mac";
+
+/** 「本机采集器」页：登记的采集器、平台分工、让别的电脑连得上的网络信息、安装包准备情况 */
+export type CollectorOverview = {
+  collectors: CollectorView[];
+  /** 启用了的采集器平台（信息源里没停用的） */
+  enabledSites: CollectorSite[];
+  /** 同一个平台有几台在线的采集器都在采（会重复采集） */
+  overlaps: { site: CollectorSite; names: string[] }[];
+  /** 启用了、但没有在线采集器负责的平台 */
+  uncovered: CollectorSite[];
+  network: {
+    host: string;
+    port: number;
+    /** 只监听 127.0.0.1 / localhost 时为 false：别的电脑连不上 */
+    lanReachable: boolean;
+    /** 在 Docker 容器里（端口映射由 docker-compose 决定，下面的地址是容器内的） */
+    docker: boolean;
+    /** 这台服务器的局域网地址（http://192.168.1.10:8788） */
+    lanUrls: string[];
+  };
+  runtime: CollectorRuntimeState;
+  /** 舆情系统版本：采集器版本比它旧时提示更新 */
+  version: string;
 };
 
 export type AlertsResponse = {

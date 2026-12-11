@@ -2,12 +2,13 @@
  * 读模型：舆情列表、详情、统计、总览、采集记录、导出。管理后台与开放接口共用。
  */
 import { all, get, nowIso, parseJson, run, type Param } from "./db.ts";
-import { aiReady, cookieStatus } from "./settings.ts";
+import { aiReady, cookieStatus, getAlertRules } from "./settings.ts";
 import { sceneStatus } from "./ai/router.ts";
 import { LABEL_SQL, dailyBuckets, getProject, listProjects, toProjectViews } from "./collect/projects.ts";
 import { compileTerm, findHits, type CompiledTerm, type HitKind } from "./lib/text.ts";
 import { getItemComments } from "./collect/store.ts";
-import { collectorLastSeen, listSources, sourceAvailability } from "./collect/sources.ts";
+import { listSources, sourceAvailability } from "./collect/sources.ts";
+import { collectorLastSeen, listCollectors } from "./collect/collectors.ts";
 import { isSchedulerOn } from "./collect/state.ts";
 import { openAlerts } from "./alerts/engine.ts";
 import { toCsv } from "./lib/csv.ts";
@@ -506,7 +507,10 @@ export function overview(): OverviewResponse {
       aiModel: ai.primary?.name ?? null,
       aiDegraded: ai.degraded,
       failingSources,
-      collector: { lastSeenAt: collectorLastSeen() },
+      collector: (() => {
+        const list = listCollectors(getAlertRules().collector.minutes);
+        return { lastSeenAt: collectorLastSeen(), online: list.filter((c) => c.online).length, total: list.length };
+      })(),
       scheduler: isSchedulerOn(),
       weibo: (() => {
         const w = cookieStatus().weibo;

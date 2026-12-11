@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { CircleCheck, CircleX, Info, PlugZap, TriangleAlert } from "lucide-react";
-import type { AiProfileHealth, AiSettingsView, Blocklist, CollectorStatus, CollectSettings, CookieStatusView, WeiboAccountStatus } from "../../../shared/types.ts";
-import { COLLECTOR_SITE_LABEL } from "../../../shared/types.ts";
+import type { AiProfileHealth, AiSettingsView, Blocklist, CollectSettings, CookieStatusView, WeiboAccountStatus } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
 import type { SettingsSection } from "../lib/router.ts";
 import { useApi } from "../lib/hooks.ts";
@@ -9,6 +8,7 @@ import { daysUntil, fmtAgo, fmtDate } from "../lib/format.ts";
 import { Button, ErrorNote, Field, Panel, Spinner, Toggle, cx, useToast } from "../ui.tsx";
 import { BriefSettingsSection } from "./BriefSettings.tsx";
 import { AiSection, type AiPresets } from "./AiModels.tsx";
+import { CollectorSection } from "./CollectorSettings.tsx";
 import { BlocklistEditor } from "../components/Blocklist.tsx";
 
 type CookieStatus = CookieStatusView;
@@ -24,14 +24,14 @@ const SECTION_TITLE: Record<SettingsSection, { title: string; hint: string }> = 
   ai: { title: "AI 模型", hint: "可以保存多套大模型（DeepSeek 或任意 OpenAI 兼容的服务），按场景指定研判、报告撰写各用哪个，主模型出问题自动换备用；下面能看到近 7 / 30 天各模型的用量与预估费用。" },
   collect: { title: "采集与保留", hint: "新项目的默认采集间隔、每次取多少条、正文兜底、数据保留时间，以及全局的作者 / 域名黑名单。" },
   accounts: { title: "平台账号", hint: "需要登录才能搜索的平台（目前是微博）。" },
-  collector: { title: "本机采集器", hint: "抖音、小红书、黑猫投诉、携程点评由放在公司电脑上的采集器采集后回传。" },
+  collector: { title: "本机采集器", hint: "抖音、小红书、黑猫投诉、携程点评由装在常开电脑上的采集器（Windows / Mac 桌面版）采集后推送回来，可以有多台。" },
   brief: { title: "推送与预警", hint: "定时生成舆情日报、周报，系统出问题时实时预警，都推送到企业微信、钉钉、飞书群或自家平台。" },
 };
 
 /** 设置按左侧菜单分成几页，每页只显示一个分区；改完立即生效，重启不丢。 */
 export function SettingsPage({ section }: { section: SettingsSection }) {
   const { data, error, reload } = useApi<SettingsResponse>("/api/settings");
-  const system = useApi<{ collectorLastSeen: string | null; collector: CollectorStatus; aiBlockReason: string | null; aiHealth?: AiProfileHealth[]; pendingAi: number; pendingContent: number; scheduler: boolean }>("/api/system", { refreshMs: 20_000 });
+  const system = useApi<{ aiBlockReason: string | null; aiHealth?: AiProfileHealth[]; pendingAi: number; pendingContent: number; scheduler: boolean }>("/api/system", { refreshMs: 20_000 });
   if (!data) return error ? <ErrorNote message={error} onRetry={() => void reload()} /> : <Spinner />;
   const meta = SECTION_TITLE[section];
   return (
@@ -60,7 +60,7 @@ export function SettingsPage({ section }: { section: SettingsSection }) {
         </>
       )}
       {section === "accounts" && <AccountsSection initial={data.cookies} />}
-      {section === "collector" && <CollectorSection lastSeen={system.data?.collectorLastSeen ?? null} status={system.data?.collector ?? null} />}
+      {section === "collector" && <CollectorSection />}
       {section === "brief" && <BriefSettingsSection />}
     </div>
   );
@@ -263,78 +263,3 @@ function WeiboStatus({ w, testing }: { w: WeiboAccountStatus; testing: boolean }
   );
 }
 
-const SITE_NAME: Record<string, string> = COLLECTOR_SITE_LABEL;
-
-function CollectorSection({ lastSeen, status }: { lastSeen: string | null; status: CollectorStatus | null }) {
-  const origin = window.location.origin;
-  // 和实时预警同样的判断：有心跳的超过 3 个心跳间隔（至少 30 分钟），旧版采集器超过 12 小时
-  const limitMs = status?.heartbeatAt ? Math.max(30, (status.intervalMinutes ?? 10) * 3) * 60_000 : 12 * 3_600_000;
-  const offline = Boolean(lastSeen && Date.now() - Date.parse(lastSeen) > limitMs);
-  return (
-    <section id="collector" className="scroll-mt-20">
-      <Panel title="安装与运行">
-        <p className="mb-3 text-[14px] text-ink-2">
-          抖音、小红书、黑猫投诉要登录，携程有滑块验证，服务器直接请求拿不到数据。本机采集器运行在一台常开的电脑上，用真实的浏览器（Chrome）登录后按项目搜索词搜索（携程按项目设置里填的景点页读取点评），再把结果推送回来。它低频运行（默认每 5 小时一轮），模拟正常浏览。
-        </p>
-        <div className="mb-4 space-y-1 text-[13px]">
-          {lastSeen ? (
-            offline ? (
-              <p className="flex items-center gap-1.5 text-high">
-                <CircleX className="size-4 shrink-0" aria-hidden />
-                已离线：最近一次连接在 {fmtAgo(lastSeen)}，请检查那台电脑是否开机、采集器是否在运行
-              </p>
-            ) : (
-              <p className="flex items-center gap-1.5">
-                <CircleCheck className="size-4 text-ok" aria-hidden />
-                最近一次连接：{fmtAgo(lastSeen)}
-                {status?.heartbeatAt ? `（每 ${status.intervalMinutes ?? 10} 分钟发一次心跳）` : ""}
-              </p>
-            )
-          ) : (
-            <p className="text-ink-3">还没有连接过。</p>
-          )}
-          {lastSeen && !status?.heartbeatAt && (
-            <p className="flex items-start gap-1.5 text-ink-2">
-              <Info className="mt-0.5 size-4 shrink-0 text-ink-3" aria-hidden />
-              这是旧版采集器，没有心跳，只在每轮开始时连接一次。更新采集器脚本（重新下载本项目的 scripts/local-collector.mjs）后，离线、平台登录失效能在半小时内预警。
-            </p>
-          )}
-          {Object.entries(status?.sites ?? {}).map(([site, st]) => (
-            <p key={site} className={cx("flex items-center gap-1.5", !st.ok && "text-high")}>
-              {st.ok ? <CircleCheck className="size-4 shrink-0 text-ok" aria-hidden /> : <CircleX className="size-4 shrink-0" aria-hidden />}
-              {SITE_NAME[site] ?? site}：{st.ok ? "正常" : `${st.error ?? "采集受阻"}，请在那台电脑上运行 login ${site} 重新登录或手动完成验证`}
-              <span className="text-ink-3">（{fmtAgo(st.at)}）</span>
-            </p>
-          ))}
-        </div>
-        <ol className="list-decimal space-y-3 pl-5 text-[14px] leading-relaxed">
-          <li>
-            在「开放接口」新建一个密钥，权限勾选「推送」。
-          </li>
-          <li>
-            在那台电脑上安装 Node.js 22 以上和 Chrome，下载本项目代码，在项目目录运行 <code className="rounded bg-sunken px-1">npm i playwright</code>。
-          </li>
-          <li>
-            扫码登录（只需一次，登录状态保存在那台电脑上）：
-            <Code text="node scripts/local-collector.mjs login douyin" />
-            <Code text="node scripts/local-collector.mjs login xhs" />
-            <Code text="node scripts/local-collector.mjs login heimao" />
-            黑猫投诉用微博账号扫码登录。携程不登录也能看点评，登录后验证少一些；采集时遇到滑块验证，也是运行
-            <code className="mx-1 rounded bg-sunken px-1">login ctrip</code>
-            打开浏览器手动拖一下。不用的平台可以在「信息源」里停用。
-          </li>
-          <li>
-            启动采集（建议设为开机自启）：
-            <Code text={`SERVER_URL=${origin} API_KEY=yq_... node scripts/local-collector.mjs serve`} />
-            Windows 用 <code className="rounded bg-sunken px-1">set SERVER_URL=...</code> 分行设置后再运行。
-          </li>
-        </ol>
-        <p className="mt-4 text-[13px] text-ink-3">请遵守各平台的用户协议，保持低频；采集量大或要求稳定时，建议改用采购的数据接口（「信息源 → 自定义搜索接口」或开放接口推送）。</p>
-      </Panel>
-    </section>
-  );
-}
-
-function Code({ text }: { text: string }) {
-  return <code className="my-1.5 block rounded-md border border-line bg-sunken px-3 py-1.5 font-mono text-[13px] break-all">{text}</code>;
-}

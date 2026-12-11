@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>舆情采集器</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230369a1'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%23fff'/%3E%3Cpath d='M18 46a20 20 0 0 1 0-28M46 18a20 20 0 0 1 0 28' stroke='%23fff' stroke-width='5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --page: #f1f5f9; --panel: #fff; --sunken: #f8fafc; --line: #e2e8f0; --line-strong: #cbd5e1;
+    --ink: #0f172a; --ink-2: #475569; --ink-3: #64748b; --btn: #0369a1; --btn-2: #0284c7; --btn-ink: #fff;
+    --wash: #e0f2fe; --high: #dc3c3d; --high-wash: #fdecec; --mid: #b45309; --mid-wash: #fef3c7; --ok: #0a8a1f; --ok-wash: #e7f6ea;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #020617; --panel: #0f172a; --sunken: #1e293b; --line: #1e293b; --line-strong: #334155;
+      --ink: #f1f5f9; --ink-2: #94a3b8; --ink-3: #7c8ea6; --btn: #38bdf8; --btn-2: #7dd3fc; --btn-ink: #0f172a;
+      --wash: #0c2d48; --high: #f87171; --high-wash: #3b1418; --mid: #fbbf24; --mid-wash: #3a2a06; --ok: #4ade80; --ok-wash: #0f2e19;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--page); color: var(--ink); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; }
+  header.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header.top h1 { margin: 0; font-size: 18px; font-weight: 700; }
+  header.top .ver { color: var(--ink-3); font-size: 12px; }
+  header.top .grow { flex: 1; }
+  main { max-width: 980px; margin: 0 auto; padding: 20px 24px 40px; display: grid; gap: 16px; }
+  section.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
+  section.card > h2 { margin: 0 0 4px; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+  section.card > p.sub { margin: 0 0 14px; color: var(--ink-3); font-size: 13px; }
+  .grid { display: grid; gap: 12px 16px; grid-template-columns: 1fr 1fr; }
+  .grid .wide { grid-column: 1 / -1; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  label.field { display: grid; gap: 4px; font-weight: 600; font-size: 13px; }
+  label.field small { font-weight: 400; color: var(--ink-3); }
+  input[type=text], input[type=password], input[type=number], select {
+    width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); color: var(--ink); font: inherit;
+  }
+  input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--btn-2); outline-offset: 1px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  button { height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--ink); font: inherit; cursor: pointer; white-space: nowrap; }
+  button:hover:not(:disabled) { background: var(--sunken); }
+  button.primary { background: var(--btn); border-color: var(--btn); color: var(--btn-ink); font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: var(--btn-2); border-color: var(--btn-2); }
+  button.danger { color: var(--high); }
+  button.small { height: 28px; padding: 0 10px; font-size: 13px; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--sunken); color: var(--ink-2); border: 1px solid var(--line); }
+  .chip::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .chip.ok { color: var(--ok); background: var(--ok-wash); border-color: transparent; }
+  .chip.bad { color: var(--high); background: var(--high-wash); border-color: transparent; }
+  .chip.warn { color: var(--mid); background: var(--mid-wash); border-color: transparent; }
+  .note { padding: 10px 12px; border-radius: 8px; font-size: 13px; background: var(--sunken); color: var(--ink-2); border: 1px solid var(--line); }
+  .note.bad { background: var(--high-wash); color: var(--high); border-color: transparent; }
+  .note.ok { background: var(--ok-wash); color: var(--ok); border-color: transparent; }
+  .note.warn { background: var(--mid-wash); color: var(--mid); border-color: transparent; }
+  .note.info { background: var(--wash); color: var(--ink); border-color: transparent; }
+  .muted { color: var(--ink-3); }
+  table.sites { width: 100%; border-collapse: collapse; }
+  table.sites th { text-align: left; font-size: 12px; font-weight: 600; color: var(--ink-3); padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  table.sites td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  table.sites tr:last-child td { border-bottom: 0; }
+  table.sites td.name { font-weight: 600; white-space: nowrap; }
+  table.sites td.act { text-align: right; white-space: nowrap; }
+  .status { font-size: 13px; }
+  .status.bad { color: var(--high); }
+  .status.ok { color: var(--ok); }
+  .status.run { color: var(--btn); }
+  .bar { height: 4px; border-radius: 2px; background: var(--line); margin-top: 6px; overflow: hidden; max-width: 260px; }
+  .bar > i { display: block; height: 100%; background: var(--btn); }
+  label.check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+  label.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--btn); }
+  .switch { display: flex; align-items: flex-start; gap: 10px; }
+  .switch input { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--btn); }
+  .switch b { display: block; font-weight: 600; }
+  .switch small { color: var(--ink-3); }
+  pre.log { margin: 0; height: 300px; overflow: auto; background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, "Microsoft YaHei", monospace; white-space: pre-wrap; word-break: break-all; }
+  pre.log .t { color: var(--ink-3); }
+  pre.log .e { color: var(--high); }
+  .plan { display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: center; margin-bottom: 12px; font-size: 13px; }
+  .plan b { font-weight: 600; }
+  dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); padding: 20px; max-width: 420px; }
+  dialog::backdrop { background: rgb(15 23 42 / .4); }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  #fatal { display: none; max-width: 640px; margin: 80px auto; }
+</style>
+</head>
+<body>
+<div id="fatal" class="note bad" role="alert"></div>
+<div id="app" hidden>
+<header class="top">
+  <h1>舆情采集器</h1>
+  <span class="ver" id="ver"></span>
+  <span id="connChip" class="chip">未设置</span>
+  <span class="grow"></span>
+  <button type="button" id="quitBtn" class="danger small">退出采集器</button>
+</header>
+<main>
+  <div id="banners"></div>
+
+  <section class="card" id="connCard">
+    <h2>连接舆情系统</h2>
+    <p class="sub">采集到的内容推送到这个地址。地址和密钥在舆情系统「设置 → 本机采集器」页能看到；从那里下载的安装包已经预先填好。</p>
+    <form id="connForm" class="grid" autocomplete="off">
+      <label class="field wide">舆情系统地址
+        <input type="text" name="serverUrl" placeholder="例如 http://192.168.1.10:8788" spellcheck="false">
+        <small>舆情系统在另一台电脑上时，填那台电脑的局域网地址和端口（不要填 127.0.0.1）</small>
+      </label>
+      <label class="field">接入密钥
+        <input type="password" name="apiKey" placeholder="yq_ 开头" spellcheck="false">
+        <small id="keyHint">需要有「推送」权限</small>
+      </label>
+      <label class="field">本机名称
+        <input type="text" name="machineName" maxlength="40" spellcheck="false">
+        <small>在舆情系统里区分是哪台电脑采集的</small>
+      </label>
+      <div class="wide row">
+        <button type="submit" class="primary" id="saveConn">保存</button>
+        <button type="button" id="testConn">测试连接</button>
+        <span id="connMsg" class="muted" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>采集平台</h2>
+    <p class="sub">每个平台用自己的浏览器窗口和登录状态，勾选的几个平台同时采集。登录状态只保存在这台电脑上。第一次用请逐个点「登录」扫码（只需一次）。</p>
+    <table class="sites">
+      <thead><tr><th scope="col">本机采集</th><th scope="col">状态</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
+      <tbody id="siteRows"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>采集计划</h2>
+    <div class="plan" id="planLine"></div>
+    <div class="row" style="margin-bottom:16px">
+      <button type="button" class="primary" id="runBtn">立即采集一轮</button>
+      <button type="button" id="stopBtn">停止本轮</button>
+      <button type="button" id="pauseBtn">暂停定时采集</button>
+    </div>
+    <div class="grid">
+      <label class="field">采集间隔
+        <select name="intervalHours" data-cfg>
+          <option value="1">每 1 小时一轮</option><option value="2">每 2 小时一轮</option><option value="3">每 3 小时一轮</option>
+          <option value="4">每 4 小时一轮</option><option value="5">每 5 小时一轮（推荐）</option><option value="6">每 6 小时一轮</option>
+          <option value="8">每 8 小时一轮</option><option value="12">每 12 小时一轮</option><option value="24">每天一轮</option>
+        </select>
+        <small>每轮之间前后随机浮动一点；间隔太短更容易触发平台验证</small>
+      </label>
+      <label class="field">同时采集
+        <select name="parallel" data-cfg>
+          <option value="4">勾选的平台同时采集</option><option value="2">最多 2 个平台同时采集</option><option value="1">一个平台采完再采下一个</option>
+        </select>
+        <small>同时采集更快；同一个平台始终一个页面一个页面地看，频率不变</small>
+      </label>
+      <label class="field">浏览器
+        <select name="browser" data-cfg>
+          <option value="auto">自动（有 Chrome 用 Chrome，没有用 Edge）</option><option value="chrome">Chrome</option><option value="msedge">Microsoft Edge</option>
+        </select>
+        <small id="browserHint"></small>
+      </label>
+      <label class="field">每个搜索词最多取多少条
+        <input type="number" name="perQuery" min="5" max="50" step="1" data-cfg>
+        <small>5–50，默认 20</small>
+      </label>
+      <label class="switch wide"><input type="checkbox" id="autostart"><span><b>开机自动启动</b><small id="autostartHint">登录这台电脑后在后台自动运行，不弹窗口</small></span></label>
+      <label class="switch"><input type="checkbox" name="headless" data-cfg><span><b>不显示浏览器窗口</b><small>更容易触发平台验证，不建议开</small></span></label>
+      <label class="switch"><input type="checkbox" name="debug" data-cfg><span><b>保存排查数据</b><small>某个平台读不到数据时打开，跑一轮后把 <a href="#" id="openDebug">debug 文件夹</a> 发给开发人员</small></span></label>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>运行日志 <span class="grow"></span></h2>
+    <p class="sub">关掉这个窗口不影响采集，采集器在后台继续运行；要停止采集请点右上角「退出采集器」。再次打开：双击「舆情采集器」。</p>
+    <pre class="log" id="log" tabindex="0" aria-label="运行日志"></pre>
+    <div class="row" style="margin-top:10px">
+      <button type="button" class="small" id="openLogs">打开日志文件夹</button>
+      <span class="muted" id="homeLine"></span>
+    </div>
+  </section>
+</main>
+</div>
+
+<dialog id="quitDialog">
+  <h2 style="margin:0 0 8px;font-size:16px">退出采集器？</h2>
+  <p style="margin:0 0 16px;color:var(--ink-2)">退出后不再采集，舆情系统在半小时后会提示「采集器离线」。正在进行的一轮会停下，已经抓到的已经推送。</p>
+  <div class="row" style="justify-content:flex-end">
+    <button type="button" id="quitCancel">取消</button>
+    <button type="button" class="primary" id="quitOk">退出</button>
+  </div>
+</dialog>
+
+<script>
+"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const SITE_STATE = { waiting: "排队中", running: "采集中", done: "本轮已采完", blocked: "已停下", failed: "没能开始", skipped: "本轮跳过", stopped: "已停止" };
+
+  // 口令：启动时放在网址的 #t= 里，读出来后从地址栏去掉
+  const m = /[#&]t=([\w-]+)/.exec(location.hash);
+  if (m) {
+    sessionStorage.setItem("yq-token", m[1]);
+    history.replaceState(null, "", location.pathname);
+  }
+  const token = sessionStorage.getItem("yq-token") || "";
+
+  // 出了不能继续的情况（口令不对、已经退出）：停止刷新，只显示原因
+  let halted = false;
+  function fatal(msg) {
+    halted = true;
+    $("app").hidden = true;
+    $("fatal").style.display = "block";
+    $("fatal").textContent = msg;
+  }
+
+  async function api(path, body) {
+    const res = await fetch(path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "x-token": token, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    let data = null;
+    try { data = await res.json(); } catch { /* 非 JSON */ }
+    if (res.status === 401) { fatal((data && data.error) || "口令不对：请关掉这个窗口，重新双击「舆情采集器」打开"); throw new Error("unauthorized"); }
+    if (!res.ok) throw new Error((data && data.error) || `出错了（HTTP ${res.status}）`);
+    return data;
+  }
+
+  const pad = (n) => String(n).padStart(2, "0");
+  function when(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    const now = new Date();
+    const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
+    const y = new Date(now); y.setDate(now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return `昨天 ${hm}`;
+    const t = new Date(now); t.setDate(now.getDate() + 1);
+    if (d.toDateString() === t.toDateString()) return `明天 ${hm}`;
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+  }
+
+  function el(tag, attrs, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === false || v === null || v === undefined) continue;
+      if (k === "class") e.className = v;
+      else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+      else if (k in e && typeof v !== "string") e[k] = v;
+      else e.setAttribute(k, v === true ? "" : v);
+    }
+    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid instanceof Node ? kid : String(kid));
+    return e;
+  }
+
+  let state = null;
+  let editingConn = false;
+  let busyAction = false;
+
+  function flash(msg, tone) {
+    const s = $("connMsg");
+    s.textContent = msg;
+    s.className = tone === "ok" ? "status ok" : tone === "bad" ? "status bad" : "muted";
+  }
+
+  /* ---------- 渲染 ---------- */
+
+  function render() {
+    const s = state;
+    if (!s) return;
+    $("ver").textContent = `版本 ${s.version}`;
+    const chip = $("connChip");
+    if (!s.service.configured) { chip.className = "chip warn"; chip.textContent = "还没设置"; }
+    else if (s.connection.ok === true) { chip.className = "chip ok"; chip.textContent = "已连接"; }
+    else if (s.connection.ok === false) { chip.className = "chip bad"; chip.textContent = "连不上"; }
+    else { chip.className = "chip"; chip.textContent = "检查中"; }
+    chip.title = s.connection.message || "";
+
+    // 提示
+    const banners = [];
+    if (!s.service.configured) banners.push(["info", "第一步：在下面填写舆情系统地址和接入密钥，点「保存」。然后在「采集平台」里逐个点「登录」扫码。"]);
+    else if (s.connection.ok === false) banners.push(["bad", `连不上舆情系统：${s.connection.message}`]);
+    if (!s.browsers.length) banners.push(["bad", "这台电脑上没找到 Chrome 或 Edge 浏览器，采集要用它：请先安装 Chrome（https://www.google.cn/chrome/），装好后重新打开采集器。"]);
+    if (s.translocated) banners.push(["warn", "请把「舆情采集器」拖到「应用程序」文件夹，从那里重新打开（现在是 macOS 临时放在只读位置运行的，开机自启记不住它）。"]);
+    $("banners").replaceChildren(...banners.map(([tone, text]) => el("div", { class: `note ${tone}`, role: tone === "bad" ? "alert" : null }, text)));
+
+    // 连接表单（正在编辑时不覆盖）
+    const f = $("connForm");
+    if (!editingConn) {
+      f.serverUrl.value = s.config.serverUrl;
+      f.machineName.value = s.config.name;
+    }
+    f.machineName.placeholder = s.config.defaultName;
+    f.apiKey.placeholder = s.config.apiKeySet ? `已保存 ${s.config.apiKeyHint}（不改就留空）` : "yq_ 开头";
+    $("keyHint").textContent = s.config.apiKeySet ? "已保存；要换密钥就粘贴新的" : "需要有「推送」权限";
+
+    renderSites(s);
+    renderPlan(s);
+    $("homeLine").textContent = `数据目录：${s.home}`;
+  }
+
+  function siteStatus(s, site) {
+    const enabled = s.config.sites.includes(site.id);
+    const lane = s.service.round && s.service.round.sites[site.id];
+    const last = s.service.lastRound && s.service.lastRound.sites && s.service.lastRound.sites[site.id];
+    if (site.busy === "login") return { text: "浏览器窗口已打开：登录或完成验证后，关掉那个窗口", tone: "run" };
+    if (lane && (lane.state === "running" || lane.state === "waiting")) {
+      const text = lane.state === "running" ? `采集中 ${lane.done}/${lane.total}${lane.current ? `：${lane.current}` : ""}` : "排队中（等别的平台采完）";
+      return { text, tone: "run", progress: lane.total ? lane.done / lane.total : 0 };
+    }
+    if (lane && lane.state === "failed") return { text: `没能开始：${lane.error}`, tone: "bad" };
+    if (site.status && !site.status.ok) return { text: `${site.status.error || "采集受阻"}（${when(site.status.at)}）：请点「登录」处理`, tone: "bad" };
+    if (last && last.state === "failed") return { text: `上一轮没能开始：${last.error}`, tone: "bad" };
+    if (!enabled) return { text: "这台电脑不采集这个平台", tone: "" };
+    if (site.status && site.status.ok) return { text: `正常（上次采集 ${when(site.status.at)}）`, tone: "ok" };
+    return { text: "还没采集过", tone: "" };
+  }
+
+  function renderSites(s) {
+    const tasks = (s.connection && s.connection.tasks) || null;
+    const rows = s.sites.map((site) => {
+      const st = siteStatus(s, site);
+      const enabled = s.config.sites.includes(site.id);
+      const n = tasks && typeof tasks[site.id] === "number" ? tasks[site.id] : null;
+      const status = el("div", { class: `status ${st.tone}` }, st.text);
+      const cell = el("td", {}, status, n !== null && enabled ? el("div", { class: "muted", style: "font-size:12px" }, `舆情系统里有 ${n} 个${site.id === "ctrip" ? "景点页" : "搜索词"}要采`) : null);
+      if (st.progress !== undefined) cell.append(el("div", { class: "bar" }, el("i", { style: `width:${Math.round(st.progress * 100)}%` })));
+      const loginLabel = site.status && !site.status.ok ? "登录 / 处理验证" : "登录";
+      return el("tr", {},
+        el("td", { class: "name" }, el("label", { class: "check" },
+          el("input", { type: "checkbox", checked: enabled, "aria-label": `本机采集${site.name}`, onchange: (e) => toggleSite(site.id, e.target.checked) }),
+          site.name)),
+        cell,
+        el("td", { class: "act" },
+          el("button", { type: "button", class: "small", disabled: Boolean(site.busy), onclick: () => openLogin(site), title: "打开这个平台的浏览器窗口，扫码登录或手动完成验证" }, site.busy === "login" ? "窗口已打开" : loginLabel),
+          " ",
+          el("button", { type: "button", class: "small", disabled: !enabled || s.service.running || !s.service.configured, onclick: () => runNow([site.id]), title: "只采这一个平台（登录后试一下）" }, "试采")),
+      );
+    });
+    $("siteRows").replaceChildren(...rows);
+  }
+
+  function renderPlan(s) {
+    const svc = s.service;
+    const parts = [];
+    if (!svc.configured) parts.push(el("span", { class: "muted" }, "填好舆情系统地址和接入密钥后开始定时采集"));
+    else if (svc.running) parts.push(el("span", { class: "chip ok" }, "正在采集"));
+    else if (svc.paused) parts.push(el("span", { class: "chip warn" }, "定时采集已暂停"));
+    else if (svc.nextRunAt) parts.push(el("span", {}, "下一轮：", el("b", {}, when(svc.nextRunAt))));
+    if (svc.lastRound) {
+      const r = svc.lastRound;
+      parts.push(el("span", { class: "muted" }, `上一轮（${when(r.endedAt)}${r.stopped ? "，手动停止" : ""}）：抓到 ${r.items} 条，新增 ${r.inserted} 条${r.failed ? `，失败 ${r.failed} 次` : ""}`));
+    } else if (svc.lastRunAt) {
+      parts.push(el("span", { class: "muted" }, `上一轮：${when(svc.lastRunAt)}`));
+    }
+    $("planLine").replaceChildren(...parts);
+    $("runBtn").disabled = busyAction || svc.running || !svc.configured;
+    $("stopBtn").disabled = busyAction || !svc.running;
+    $("pauseBtn").textContent = svc.paused ? "恢复定时采集" : "暂停定时采集";
+    $("pauseBtn").disabled = busyAction || !svc.configured;
+
+    for (const input of document.querySelectorAll("[data-cfg]")) {
+      if (document.activeElement === input) continue;
+      const v = s.config[input.name];
+      if (input.type === "checkbox") input.checked = Boolean(v);
+      else input.value = String(v);
+    }
+    const names = s.browsers.map((b) => b.name);
+    $("browserHint").textContent = names.length ? `这台电脑上有：${names.join("、")}` : "没找到 Chrome 或 Edge，请先安装 Chrome";
+    const as = s.autostart || {};
+    const box = $("autostart");
+    box.checked = Boolean(as.enabled);
+    box.disabled = !as.supported || busyAction;
+    $("autostartHint").textContent = as.error ? `查不到开机自启的状态：${as.error}` : "登录这台电脑后在后台自动运行，不弹窗口";
+  }
+
+  /* ---------- 日志 ---------- */
+
+  let logSeq = 0;
+  async function pollLogs() {
+    if (halted) return;
+    try {
+      const r = await api(`/api/logs?after=${logSeq}`);
+      if (r.entries.length) {
+        const box = $("log");
+        const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+        for (const e of r.entries) {
+          const line = el("div", { class: /失败|出错|连不上|没能|已失效|验证码|没找到/.test(e.line) ? "e" : null }, el("span", { class: "t" }, `${when(e.at)} `), e.line);
+          box.append(line);
+        }
+        while (box.childElementCount > 800) box.firstElementChild.remove();
+        if (atBottom) box.scrollTop = box.scrollHeight;
+      }
+      logSeq = r.seq;
+    } catch { /* 下次再取 */ }
+  }
+
+  /* ---------- 操作 ---------- */
+
+  async function refresh() {
+    if (halted) return;
+    try {
+      const next = await api("/api/state");
+      if (halted) return;
+      state = next;
+      $("app").hidden = false;
+      render();
+    } catch (err) {
+      if (err.message !== "unauthorized") {
+        $("connChip").className = "chip bad";
+        $("connChip").textContent = "采集器没有响应";
+      }
+    }
+  }
+
+  async function act(fn) {
+    if (busyAction) return;
+    busyAction = true;
+    render();
+    try { await fn(); } catch (err) { alert(err.message); } finally { busyAction = false; await refresh(); }
+  }
+
+  async function toggleSite(site, on) {
+    const sites = new Set(state.config.sites);
+    if (on) sites.add(site); else sites.delete(site);
+    await act(async () => { state = await api("/api/config", { sites: [...sites] }); });
+  }
+
+  async function openLogin(site) {
+    await act(async () => { state = await api("/api/login", { site: site.id }); });
+  }
+
+  async function runNow(sites) {
+    await act(async () => { state = await api("/api/run", sites ? { sites } : {}); });
+  }
+
+  $("connForm").addEventListener("focusin", () => { editingConn = true; });
+  $("connForm").addEventListener("input", () => { editingConn = true; });
+  $("connForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    $("saveConn").disabled = true;
+    flash("正在保存并测试连接……");
+    try {
+      state = await api("/api/config", { serverUrl: f.serverUrl.value, apiKey: f.apiKey.value, name: f.machineName.value });
+      f.apiKey.value = "";
+      editingConn = false;
+      render();
+      flash(state.connection.message || "已保存", state.connection.ok ? "ok" : state.connection.ok === false ? "bad" : "");
+    } catch (err) {
+      flash(err.message, "bad");
+    } finally {
+      $("saveConn").disabled = false;
+    }
+  });
+  $("testConn").addEventListener("click", async () => {
+    const f = $("connForm");
+    $("testConn").disabled = true;
+    flash("正在测试……");
+    try {
+      const r = await api("/api/test", { serverUrl: f.serverUrl.value, apiKey: f.apiKey.value });
+      flash(r.message, r.ok ? "ok" : "bad");
+    } catch (err) {
+      flash(err.message, "bad");
+    } finally {
+      $("testConn").disabled = false;
+    }
+  });
+
+  // 新的值在事件发生时就读出来：act 会先重画界面，重画时控件会按当前设置复原
+  for (const input of document.querySelectorAll("[data-cfg]")) {
+    input.addEventListener("change", () => {
+      const v = input.type === "checkbox" ? input.checked : input.type === "number" || (input.tagName === "SELECT" && /^\d+$/.test(input.value)) ? Number(input.value) : input.value;
+      void act(async () => { state = await api("/api/config", { [input.name]: v }); });
+    });
+  }
+  $("autostart").addEventListener("change", (e) => {
+    const enabled = e.target.checked;
+    void act(async () => { state = await api("/api/autostart", { enabled }); });
+  });
+  $("runBtn").addEventListener("click", () => runNow(null));
+  $("stopBtn").addEventListener("click", () => act(async () => { state = await api("/api/stop", {}); }));
+  $("pauseBtn").addEventListener("click", () => act(async () => { state = await api("/api/pause", { paused: !state.service.paused }); }));
+  $("openLogs").addEventListener("click", () => api("/api/open", { what: "logs" }).catch((err) => alert(err.message)));
+  $("openDebug").addEventListener("click", (e) => { e.preventDefault(); api("/api/open", { what: "debug" }).catch((err) => alert(err.message)); });
+  $("quitBtn").addEventListener("click", () => $("quitDialog").showModal());
+  $("quitCancel").addEventListener("click", () => $("quitDialog").close());
+  $("quitOk").addEventListener("click", async () => {
+    $("quitDialog").close();
+    try { await api("/api/quit", {}); } catch { /* 已经退出 */ }
+    fatal("采集器已退出。要重新开始采集，双击「舆情采集器」。");
+  });
+
+  if (!token) {
+    fatal("请双击「舆情采集器」打开这个窗口（直接在浏览器里打开没有权限）。");
+    return;
+  }
+  void refresh();
+  void pollLogs();
+  setInterval(refresh, 2000);
+  setInterval(pollLogs, 1500);
+})();
+</script>
+</body>
+</html>

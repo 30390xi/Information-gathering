@@ -26,6 +26,9 @@ importers:
       node-html-parser:
         specifier: ^9.0.10
         version: 9.0.10
+      playwright-core:
+        specifier: ^1.65.0
+        version: 1.65.0
       react:
         specifier: ^19.1.1
         version: 19.3.1

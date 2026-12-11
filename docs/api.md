@@ -279,7 +279,7 @@ X-Yuqing-Signature: sha256=<HMAC-SHA256(签名密钥, 请求体) 的十六进制
 ```
 
 - `event`：`alert.opened` 出现（或从提醒升级为预警）、`alert.repeat` 一直没恢复按间隔再提醒、`alert.resolved` 已恢复、`alert.test` 后台点「发送测试预警」；
-- `kind`：`weibo_invalid` 微博 Cookie 失效、`weibo_expiring` 微博 Cookie 快到期或已过期、`source_failing` 信息源连续失败（`target` 是信息源 id）、`collector_offline` 本机采集器离线、`collector_site` 采集器的平台登录失效或出现验证码（`target` 是 `douyin` / `xhs` / `heimao` / `ctrip`）；
+- `kind`：`weibo_invalid` 微博 Cookie 失效、`weibo_expiring` 微博 Cookie 快到期或已过期、`source_failing` 信息源连续失败（`target` 是信息源 id）、`collector_offline` 本机采集器离线（`target` 是采集器的本机编号，旧版脚本为空）、`collector_site` 采集器的平台登录失效或出现验证码（`target` 是「本机编号:平台」，例如 `c-1a2b…:douyin`；旧版脚本只有平台 `douyin` / `xhs` / `heimao` / `ctrip`）；
 - `level`：`critical` 已经影响采集、`warning` 需要留意。同一个问题（`kind` + `target`）从出现到恢复是同一个 `id`。
 
 在后台点渠道的「测试」时发送 `{ "event": "ping", "sentAt": "...", "message": "..." }`。返回 2xx 即视为成功；超时 15 秒。没填签名密钥时不带 `X-Yuqing-Signature`。校验签名（Node.js）：
@@ -337,9 +337,28 @@ function verify(rawBody, header, secret) {
 
 `blocked` 是被作者 / 域名黑名单拦下的条数：命中全局黑名单的直接丢弃（不入库），命中项目黑名单的不收进那个项目。
 
+### 本机采集器的身份
+
+采集器可以有多台（每台电脑一个，桌面版或命令行脚本）。每台第一次运行时生成一个本机编号（`c-` 开头），随请求带上，系统据此分开记录每台的在线状态、负责的平台和各平台的登录状态：
+
+- 所有请求带请求头 `X-Collector-Id: <本机编号>`；
+- 取任务、测试连接时另外带查询参数 `collector=<本机编号>&name=<电脑名称>&sites=douyin,xhs`（`sites` 是这台负责的平台，几台电脑分工时各采各的）。
+
+不带编号的请求（旧版脚本）都记在同一台「旧版采集器」上，负责全部平台。
+
+### `GET /open/v1/collector/hello`（需要 `ingest` 权限）
+
+采集器的「测试连接」：地址对不对、密钥能不能用，顺便登记这台采集器。
+
+```json
+{ "data": { "ok": true, "name": "舆情系统", "version": "2.3.0", "keyName": "本机采集器安装包（Windows，12-11 20:30）", "projects": 3, "tasks": 7, "sites": { "douyin": 12, "xhs": 12, "heimao": 12, "ctrip": 2 }, "serverTime": "2026-12-11T12:30:00.000Z" } }
+```
+
+`sites` 是各平台要采的搜索词 / 景点页个数（这个密钥能看到的项目）。
+
 ### `GET /open/v1/collector/tasks`（需要 `ingest` 权限）
 
-本机采集器用：列出每个启用的项目要做的事，以及后台设置的采集方式。抖音、小红书、黑猫投诉按 `queries` 搜索；携程点评打开 `pages` 里的景点页（项目设置里没填景点页就没有这个任务）。
+本机采集器用：列出每个启用的项目要做的事，以及后台设置的采集方式。抖音、小红书、黑猫投诉按 `queries` 搜索；携程点评打开 `pages` 里的景点页（项目设置里没填景点页就没有这个任务）。带了 `sites` 参数时只返回这几个平台的任务。
 
 ```json
 {
@@ -366,17 +385,31 @@ function verify(rawBody, header, secret) {
 
 ### `POST /open/v1/collector/heartbeat`（需要 `ingest` 权限）
 
-本机采集器心跳。新版采集器每 10 分钟发一次（采集中也照常发），系统据此判断采集器是否在线，离线或平台登录失效时推送实时预警。自己写的采集程序也可以调用。
+本机采集器心跳。新版采集器每 10 分钟发一次（采集中也照常发），系统据此判断每台采集器是否在线，离线或平台登录失效时推送实时预警。自己写的采集程序也可以调用。
 
 ```json
-{ "intervalMinutes": 10, "sites": { "douyin": { "ok": false, "error": "登录已失效", "at": "2026-12-05T10:43:00Z" }, "xhs": { "ok": true } } }
+{
+  "collectorId": "c-1a2b3c4d5e6f7a8b9c0d",
+  "name": "办公室电脑",
+  "version": "2.3.0",
+  "os": "windows",
+  "kind": "app",
+  "enabledSites": ["douyin", "xhs"],
+  "intervalMinutes": 10,
+  "sites": { "douyin": { "ok": false, "error": "登录已失效", "at": "2026-12-05T10:43:00Z" }, "xhs": { "ok": true } },
+  "running": false,
+  "paused": false,
+  "nextRunAt": "2026-12-05T15:40:00Z"
+}
 ```
 
+- `collectorId`、`name`、`version`、`os`（`windows` / `mac` / `linux`）、`kind`（`app` 桌面版 / `cli` 命令行）、`enabledSites`（这台负责的平台）：都可以不带（旧版脚本只带后两项）；
 - `intervalMinutes`：心跳间隔（分钟）。超过 3 个间隔、且超过预警规则里设置的分钟数（默认 30）没收到心跳，就判为离线；
-- `sites`：各平台最近一次采集的状态，`ok: false` 时推送「本机采集器：抖音登录已失效」之类的提醒；没带的平台保持上次的状态。
+- `sites`：各平台最近一次采集的状态，`ok: false` 时推送「本机采集器「办公室电脑」：抖音登录已失效」之类的提醒；没带的平台保持上次的状态；
+- `running`、`paused`、`nextRunAt`：采集器的运行状态，显示在后台「本机采集器」页。
 
 返回：
 
 ```json
-{ "data": { "ok": true, "serverTime": "2026-12-05T10:43:01.000Z", "heartbeatAt": "2026-12-05T10:43:01.000Z" } }
+{ "data": { "ok": true, "serverTime": "2026-12-05T10:43:01.000Z", "heartbeatAt": "2026-12-05T10:43:01.000Z", "collectorId": "c-1a2b3c4d5e6f7a8b9c0d" } }
 ```
