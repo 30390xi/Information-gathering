@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, CircleCheck, CircleX, Copy, Pencil, PlugZap, Plus, RefreshCw, Trash2, TriangleAlert, X } from "lucide-react";
 import type { AiProfileHealth, AiProfileMutation, AiProfileView, AiScene, AiSettingsView, AiTestResult } from "../../../shared/types.ts";
-import { AI_MAX_CHAIN, AI_MAX_PROFILES, AI_SCENES, AI_SCENE_TEXT } from "../../../shared/types.ts";
+import { AI_MAX_CHAIN, AI_MAX_CONCURRENCY, AI_MAX_PROFILES, AI_SCENES, AI_SCENE_TEXT } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
 import { fmtAgo, fmtNum } from "../lib/format.ts";
 import { Button, Dialog, ErrorNote, Field, Panel, Toggle, cx, useToast } from "../ui.tsx";
@@ -11,7 +11,7 @@ export type AiPresets = Record<string, { label: string; baseUrl: string; model: 
 type HealthMap = Map<string, AiProfileHealth>;
 
 /**
- * 「系统设置 → AI 模型」：上面按场景排主模型和备用模型（含总开关、每批条数、每日上限），
+ * 「系统设置 → AI 模型」：上面按场景排主模型和备用模型（含总开关、每批条数、并发数、每日上限），
  * 中间是保存的多套模型配置，下面是用量与费用。
  */
 export function AiSection({
@@ -120,11 +120,14 @@ function usageTags(view: AiSettingsView): { model: string; tag: string }[] {
  * 场景分配
  * ------------------------------------------------------------------ */
 
-type SceneForm = { enabled: boolean; batchSize: number; dailyLimit: number; sentiment: string[]; report: string[]; reportFollows: boolean };
+type SceneForm = { enabled: boolean; batchSize: number; concurrency: number; dailyLimit: number; sentiment: string[]; report: string[]; reportFollows: boolean };
+
+const intIn = (n: number, min: number, max: number) => Number.isInteger(n) && n >= min && n <= max;
 
 const sceneFormOf = (v: AiSettingsView): SceneForm => ({
   enabled: v.enabled,
   batchSize: v.batchSize,
+  concurrency: v.concurrency,
   dailyLimit: v.dailyLimit,
   sentiment: [...v.scenes.sentiment],
   report: [...v.scenes.report],
@@ -134,7 +137,7 @@ const sceneFormOf = (v: AiSettingsView): SceneForm => ({
 function SceneCard({ view, health, onSaved }: { view: AiSettingsView; health: HealthMap; onSaved: (v: AiSettingsView) => void }) {
   const toast = useToast();
   // 只在保存过的场景、全局参数变了时重置表单：在下面改模型配置不会冲掉这里还没保存的调整
-  const savedKey = JSON.stringify([view.enabled, view.batchSize, view.dailyLimit, view.scenes]);
+  const savedKey = JSON.stringify([view.enabled, view.batchSize, view.concurrency, view.dailyLimit, view.scenes]);
   const [form, setForm] = useState(() => sceneFormOf(view));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -143,10 +146,14 @@ function SceneCard({ view, health, onSaved }: { view: AiSettingsView; health: He
   const payload = {
     enabled: form.enabled,
     batchSize: form.batchSize,
+    concurrency: form.concurrency,
     dailyLimit: form.dailyLimit,
     scenes: { sentiment: form.sentiment.filter((id) => known.has(id)), report: form.reportFollows ? [] : form.report.filter((id) => known.has(id)) },
   };
-  const dirty = JSON.stringify([payload.enabled, payload.batchSize, payload.dailyLimit, payload.scenes]) !== savedKey;
+  const dirty = JSON.stringify([payload.enabled, payload.batchSize, payload.concurrency, payload.dailyLimit, payload.scenes]) !== savedKey;
+  // 超出范围服务端会悄悄改成最近的边界值，这里先拦下来说清楚
+  const batchError = intIn(form.batchSize, 1, 20) ? null : "填 1–20 的整数";
+  const concurrencyError = intIn(form.concurrency, 1, AI_MAX_CONCURRENCY) ? null : `填 1–${AI_MAX_CONCURRENCY} 的整数`;
   const byId = new Map(view.profiles.map((p) => [p.id, p]));
   const sentimentOk = payload.scenes.sentiment.some((id) => byId.get(id)?.enabled && byId.get(id)?.complete);
 
@@ -166,19 +173,39 @@ function SceneCard({ view, health, onSaved }: { view: AiSettingsView; health: He
   return (
     <Panel title="场景分配" actions={<span className="text-[13px] text-ink-3">今天已研判 <span className="tnum">{fmtNum(view.usedToday)}</span> 条</span>}>
       <div className="space-y-5">
-        <div className="grid gap-4 sm:grid-cols-3">
-          <label className="flex items-center gap-3 sm:pt-6">
-            <Toggle checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} label="AI 总开关" />
-            <span>
-              AI 总开关<span className="block text-[12px] text-ink-3">关闭后研判暂停，简报、报告按规则生成</span>
-            </span>
-          </label>
-          <Field label="每批几条" hint="一次请求研判的条数，越大越省钱但越容易出错">
-            <input type="number" min={1} max={20} className="field" value={form.batchSize} onChange={(e) => setForm({ ...form, batchSize: Number(e.target.value) })} />
-          </Field>
-          <Field label="每天最多研判" hint="超出后暂停到第二天，防止费用失控">
-            <input type="number" min={0} className="field" value={form.dailyLimit} onChange={(e) => setForm({ ...form, dailyLimit: Number(e.target.value) })} />
-          </Field>
+        <label className="flex items-center gap-3">
+          <Toggle checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} label="AI 总开关" />
+          <span>
+            AI 总开关<span className="block text-[12px] text-ink-3">关闭后研判暂停，简报、报告按规则生成</span>
+          </span>
+        </label>
+        <div>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="每批几条" hint="一次请求研判的条数，越大越省钱但越容易出错" error={batchError}>
+              <input type="number" min={1} max={20} className="field" aria-invalid={Boolean(batchError)} value={form.batchSize} onChange={(e) => setForm({ ...form, batchSize: Number(e.target.value) })} />
+            </Field>
+            <Field label="并发数" hint={`同时发几批（1–${AI_MAX_CONCURRENCY}）。调大研判更快，费用不变；服务商报「请求过于频繁」（429）就调小`} error={concurrencyError}>
+              <input
+                type="number"
+                min={1}
+                max={AI_MAX_CONCURRENCY}
+                className="field"
+                aria-invalid={Boolean(concurrencyError)}
+                value={form.concurrency}
+                onChange={(e) => setForm({ ...form, concurrency: Number(e.target.value) })}
+              />
+            </Field>
+            <Field label="每天最多研判" hint="超出后暂停到第二天，防止费用失控">
+              <input type="number" min={0} className="field" value={form.dailyLimit} onChange={(e) => setForm({ ...form, dailyLimit: Number(e.target.value) })} />
+            </Field>
+          </div>
+          {!batchError && !concurrencyError && (
+            <p className="mt-2 text-[13px] text-ink-2">
+              {form.concurrency > 1
+                ? `同时最多研判 ${form.batchSize * form.concurrency} 条（每批 ${form.batchSize} 条 × 同时 ${form.concurrency} 批），哪批回来了就接着发下一批。`
+                : `一批回来再发下一批，同时最多研判 ${form.batchSize} 条。`}
+            </p>
+          )}
         </div>
 
         <SceneChain
@@ -222,7 +249,7 @@ function SceneCard({ view, health, onSaved }: { view: AiSettingsView; health: He
 
         {error && <ErrorNote message={error} />}
         <div className="flex items-center gap-3">
-          <Button variant="primary" busy={saving} disabled={!dirty} onClick={() => void save()}>
+          <Button variant="primary" busy={saving} disabled={!dirty || Boolean(batchError || concurrencyError)} onClick={() => void save()}>
             保存
           </Button>
           {dirty && <span className="text-[13px] text-ink-3">有改动还没保存</span>}

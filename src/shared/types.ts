@@ -621,6 +621,8 @@ export const AI_SCENE_TEXT: Record<AiScene, string> = { sentiment: "舆情研判
 export const AI_MAX_PROFILES = 20;
 /** 每个场景最多排几套模型：1 个主模型 + 5 个备用 */
 export const AI_MAX_CHAIN = 6;
+/** 舆情研判最多同时发几批请求 */
+export const AI_MAX_CONCURRENCY = 10;
 
 /** 一套模型配置（接口只返回打码后的密钥） */
 export type AiProfileView = {
@@ -657,6 +659,8 @@ export type AiSettingsView = {
   /** AI 总开关（研判、简报、报告都受它控制） */
   enabled: boolean;
   batchSize: number;
+  /** 舆情研判同时发几批请求（1–10）；1 就是一批回来再发下一批 */
+  concurrency: number;
   dailyLimit: number;
   usedToday: number;
   /** 舆情研判至少有一套可用的模型，且总开关打开 */

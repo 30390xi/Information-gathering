@@ -3,6 +3,7 @@
  * 同时给出类别、风险等级、发布主体和一句话摘要。
  *
  * 队列就是 mentions 表里 ai_status = 'pending' 的行：重启后接着做；失败按 1/5/15/60 分钟重试。
+ * 每次请求研判一批（「每批几条」），同时发几批看「并发数」（系统设置 → AI 模型），哪批回来了就接着发下一批。
  * 新闻类内容会先等正文抓取（最多 20 分钟），拿到正文再判，准确得多。
  * 用「舆情研判」场景的模型：主模型失败自动换备用（见 router.ts），结论里记的是实际完成研判的模型。
  * 人工校正过的结论会作为示例带进提示词，越用越贴合口径。
@@ -16,6 +17,7 @@ import { isCooling, markOk } from "./health.ts";
 import { getProject, type ProjectRow } from "../collect/projects.ts";
 import { entryHighlightWords, isExpression, queriesFromKeywords } from "../collect/matcher.ts";
 import { compileTerm, makeSnippet, type CompiledTerm } from "../lib/text.ts";
+import { runPool } from "../lib/pool.ts";
 import {
   CATEGORIES,
   DEFAULT_AI_ROLE,
@@ -373,6 +375,10 @@ export async function drainAiQueue(opts: { maxRows?: number } = {}): Promise<num
       if (chain.length > 0 && chain.every((p) => isCooling(p.id))) return 0;
     }
     const now = Date.now();
+    // 一轮取整数波（一波 = 每批条数 × 并发数），至少三波、至少 64 条：并发调大后不会每轮只发一波就停下来重新取，
+    // 最后一波也是满的，不会只剩一两路在跑（并发 1、每批 8 条时和以前一样，每轮 64 条）
+    const wave = s.batchSize * s.concurrency;
+    const perRound = wave * Math.max(3, Math.ceil(64 / wave));
     const rows = all<PendingRow>(
       `SELECT m.id, m.project_id, m.ai_attempts, m.published_at, i.title, i.summary, COALESCE(b.content, '') AS content, i.author, i.site_name, i.platform,
               COALESCE(b.comments, '[]') AS comments, i.metrics
@@ -382,23 +388,28 @@ export async function drainAiQueue(opts: { maxRows?: number } = {}): Promise<num
         ORDER BY m.id DESC LIMIT ?`,
       new Date(now).toISOString(),
       new Date(now - CONTENT_WAIT_MS).toISOString(),
-      Math.min(opts.maxRows ?? 64, budget),
+      Math.min(opts.maxRows ?? perRound, budget),
     );
     if (!rows.length) return 0;
     const byProject = new Map<number, PendingRow[]>();
-    for (const r of rows) byProject.set(r.project_id, [...(byProject.get(r.project_id) ?? []), r]);
+    for (const r of rows) {
+      const list = byProject.get(r.project_id);
+      if (list) list.push(r);
+      else byProject.set(r.project_id, [r]);
+    }
+    const batches: { project: ProjectRow; rows: PendingRow[] }[] = [];
     for (const [projectId, list] of byProject) {
       const project = getProject(projectId);
       if (!project || !project.aiEnabled) {
         for (const r of list) run("UPDATE mentions SET ai_status = 'skipped', ai_next_at = NULL, updated_at = ? WHERE id = ?", nowIso(), r.id);
         continue;
       }
-      for (let i = 0; i < list.length; i += s.batchSize) {
-        // 主备模型都失败了：剩下的留到下一轮（30 秒后），返回 0 也不再连续触发
-        if (!(await analyzeBatch(project, list.slice(i, i + s.batchSize)))) return 0;
-      }
+      for (let i = 0; i < list.length; i += s.batchSize) batches.push({ project, rows: list.slice(i, i + s.batchSize) });
     }
-    return rows.length;
+    // 「并发数」批同时研判，哪批回来了就接着发下一批。
+    // 有一批主备模型都失败了（接口多半不通）：已经发出的等它们回来，剩下的批次留到下一轮（30 秒后），返回 0 也不再连续触发。
+    // 出了意外也要等发出去的都回来才结束本轮：提前放开 draining 的话，下一轮会把还在研判的批次再取一遍
+    return (await runPool(batches, s.concurrency, (b) => analyzeBatch(b.project, b.rows))) ? rows.length : 0;
   } finally {
     draining = false;
   }
@@ -407,17 +418,17 @@ export async function drainAiQueue(opts: { maxRows?: number } = {}): Promise<num
 let kickTimer: NodeJS.Timeout | null = null;
 let loop: NodeJS.Timeout | null = null;
 
-/** 有新命中时尽快研判（2 秒防抖，把同一批采集的命中合成一批）。 */
-export function kickAi(): void {
+/** 有新命中时尽快研判（2 秒防抖，把同一批采集的命中合成一批）；一轮处理了内容说明可能还有积压，马上接着下一轮。 */
+export function kickAi(delayMs = 2_000): void {
   if (kickTimer) return;
   kickTimer = setTimeout(() => {
     kickTimer = null;
     void drainAiQueue()
       .then((n) => {
-        if (n > 0) kickAi();
+        if (n > 0) kickAi(0);
       })
       .catch((err) => console.error("[ai] 研判队列出错:", err instanceof Error ? err.message : err));
-  }, 2_000);
+  }, delayMs);
   kickTimer.unref?.();
 }
 

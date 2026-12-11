@@ -8,7 +8,7 @@ import { encryptSecret } from "../src/server/lib/crypto.ts";
 import { setAiFetchForTest } from "../src/server/ai/client.ts";
 import { COOL_MS, COOL_SEVERE_MS, healthOf, setAiClockForTest } from "../src/server/ai/health.ts";
 import { chatCompletionFor } from "../src/server/ai/router.ts";
-import { drainAiQueue } from "../src/server/ai/sentiment.ts";
+import { drainAiQueue, kickAi, pendingAiCount, stopAiWorker } from "../src/server/ai/sentiment.ts";
 import { briefQueueIdle, createBrief } from "../src/server/brief/service.ts";
 import { beijingDay, createProject, validateProjectInput } from "../src/server/collect/projects.ts";
 import { ingestItems } from "../src/server/collect/runner.ts";
@@ -279,6 +279,105 @@ test("主备都失败：错误里列出每个模型的原因；研判本轮不�
   assert.match(st.find((x) => x.ai_attempts === 1)!.ai_error ?? "", /都失败了/);
 });
 
+/** 请求晚一点回来（第一个请求特别慢），记下同时有几个在途、第一个回来时一共发出了几个 */
+function slowFetch(): { stats: { peak: number; started: number; startedWhenFirstDone: number } } {
+  const stats = { peak: 0, started: 0, startedWhenFirstDone: 0 };
+  let active = 0;
+  const base = fakeFetch();
+  setAiFetchForTest((async (url: string | URL | Request, init?: RequestInit) => {
+    const n = ++stats.started;
+    active += 1;
+    stats.peak = Math.max(stats.peak, active);
+    try {
+      await new Promise((r) => setTimeout(r, n === 1 ? 200 : 5));
+      return await base(url, init);
+    } finally {
+      active -= 1;
+      if (n === 1) stats.startedWhenFirstDone = stats.started;
+    }
+  }) as typeof fetch);
+  return { stats };
+}
+
+test("并发数：默认 1；最多同时发 N 批，哪批回来了就接着发下一批；一批主备都失败后不再发新的批次", async () => {
+  assert.equal(aiSettingsView().concurrency, 1, "默认一批回来再发下一批");
+  setSetting("ai", { concurrency: 50 });
+  assert.equal(aiSettingsView().concurrency, 10, "库里存的超出范围也按 10 算");
+  assert.equal(updateAiSettings({ concurrency: 0 }).concurrency, 1);
+  assert.equal(updateAiSettings({ concurrency: 99 }).concurrency, 10, "最多 10");
+  assert.equal(getSetting<{ concurrency?: number }>("ai", {}).concurrency, 10, "存的也是 10");
+  assert.equal(updateAiSettings({ concurrency: "abc" }).concurrency, 10, "不是数字：保持原值");
+  assert.equal(updateAiSettings({ concurrency: "2.6" }).concurrency, 3);
+  assert.equal(updateAiSettings({ batchSize: 4, dailyLimit: 900 }).concurrency, 3, "只改别的参数不动并发数");
+
+  // 并发 3、每批 2 条，11 条分 6 批：同时最多 3 个请求；第一批很慢，另外两路照样把后面的批次发完，不等它
+  const { stats } = slowFetch();
+  twoProfiles();
+  updateAiSettings({ batchSize: 2, concurrency: 3 });
+  pendingMention(11);
+  calls = [];
+  assert.equal(await drainAiQueue(), 11);
+  assert.equal(stats.peak, 3, "同时最多 3 个请求");
+  assert.equal(calls.length, 6, "每批一次请求");
+  assert.equal(stats.startedWhenFirstDone, 6, "第一批还没回来，后面 5 批已经由另外两路发完");
+  assert.equal(all("SELECT id FROM mentions WHERE ai_status = 'done' AND ai_model = 'deepseek-flash-0901'").length, 11);
+  assert.deepEqual(usage().map((u) => [u.model, u.calls, u.failed, u.items]), [["deepseek-flash", 6, 0, 11]]);
+
+  // 并发 1：和以前一样，一批回来再发下一批
+  freshDb();
+  const one = slowFetch().stats;
+  twoProfiles();
+  updateAiSettings({ batchSize: 2 });
+  pendingMention(5);
+  assert.equal(await drainAiQueue(), 5);
+  assert.deepEqual([one.peak, one.started, one.startedWhenFirstDone], [1, 3, 1]);
+
+  // 主备都失败：已经发出的 2 批照常收回，剩下 3 批不再发，留到下一轮
+  freshDb();
+  slowFetch();
+  twoProfiles();
+  behave("deepseek-flash", 500);
+  behave("qwen-plus", 500);
+  updateAiSettings({ batchSize: 2, concurrency: 2 });
+  pendingMention(10);
+  calls = [];
+  assert.equal(await drainAiQueue(), 0, "返回 0：不再连续触发");
+  assert.equal(calls.length, 4, "两路各一批，主备各试一次");
+  const st = all<{ ai_status: string; ai_attempts: number }>("SELECT ai_status, ai_attempts FROM mentions");
+  assert.deepEqual([st.filter((x) => x.ai_attempts === 1).length, st.filter((x) => x.ai_attempts === 0).length], [4, 6]);
+  assert.ok(st.every((x) => x.ai_status === "pending"));
+});
+
+test("每轮取整数波（一波 = 每批条数 × 并发数），至少三波、至少 64 条", async () => {
+  const setup = (batchSize: number, concurrency: number, pending: number) => {
+    freshDb();
+    slowFetch();
+    twoProfiles();
+    updateAiSettings({ batchSize, concurrency });
+    pendingMention(pending);
+  };
+  setup(10, 5, 160);
+  assert.equal(await drainAiQueue(), 150, "每批 10 条 × 5 路 × 3 波");
+  assert.equal(await drainAiQueue(), 10);
+  setup(5, 4, 100);
+  assert.equal(await drainAiQueue(), 80, "一波 20 条，凑满 64 条要 4 波：最后一波也是满的");
+  assert.equal(await drainAiQueue(), 20);
+  setup(8, 1, 70);
+  assert.equal(await drainAiQueue(), 64, "并发 1、每批 8 条：和以前一样每轮 64 条");
+});
+
+test("一轮处理了内容就马上接着下一轮，不再等 2 秒", async () => {
+  twoProfiles();
+  updateAiSettings({ batchSize: 8, concurrency: 1 });
+  pendingMention(130);
+  stopAiWorker();
+  const t0 = Date.now();
+  kickAi(0);
+  while (pendingAiCount() > 0 && Date.now() - t0 < 8000) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pendingAiCount(), 0);
+  assert.ok(Date.now() - t0 < 1500, `130 条分 3 轮（64 + 64 + 2），轮与轮之间不等：用了 ${Date.now() - t0} 毫秒`);
+});
+
 test("deepseekKeyFromAi：主模型不是 DeepSeek、备用是 DeepSeek 时照样复用；场景里的优先，停用的跳过", () => {
   assert.equal(deepseekKeyFromAi(), "", "默认那套没填密钥");
   const listed = add({ name: "DeepSeek（列表里的）", preset: "deepseek", apiKey: "sk-ds-listed" });
@@ -319,10 +418,10 @@ test("接口：新增、修改（密钥留空不改）、复制、删除（从�
   assert.equal(r.status, 200);
 
   assert.equal((await req("PUT", "/api/settings/ai", { scenes: { sentiment: [a, "nope"] } })).status, 400);
-  r = await req("PUT", "/api/settings/ai", { enabled: true, batchSize: 6, scenes: { sentiment: [a, copy.id], report: [copy.id] } });
+  r = await req("PUT", "/api/settings/ai", { enabled: true, batchSize: 6, concurrency: 4, scenes: { sentiment: [a, copy.id], report: [copy.id] } });
   const view = (await r.json()) as AiSettingsView;
   assert.deepEqual(view.scenes, { sentiment: [a, copy.id], report: [copy.id] });
-  assert.equal(view.batchSize, 6);
+  assert.deepEqual([view.batchSize, view.concurrency], [6, 4]);
   const all = (await (await req("GET", "/api/settings")).json()) as { ai: AiSettingsView };
   assert.ok(!JSON.stringify(all).includes("sk-deepseek-1234567890"), "设置里没有明文密钥");
 

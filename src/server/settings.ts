@@ -9,6 +9,7 @@ import { decryptSecret, encryptSecret, maskSecret } from "./lib/crypto.ts";
 import { healthOf } from "./ai/health.ts";
 import {
   AI_MAX_CHAIN,
+  AI_MAX_CONCURRENCY,
   AI_MAX_PROFILES,
   AI_PRESETS,
   AI_SCENES,
@@ -31,7 +32,7 @@ import {
 /* ------------------------------------------------------------------ *
  * AI：全局参数 + 多套模型配置 + 场景分配
  *
- * settings.ai        全局参数：总开关、每批条数、每日上限。旧版的单套连接参数也存在这里，升级后只用来迁移成第一套模型配置。
+ * settings.ai        全局参数：总开关、每批条数、并发数、每日上限。旧版的单套连接参数也存在这里，升级后只用来迁移成第一套模型配置。
  * settings.ai_models 多套模型配置（密钥 AES-GCM 加密）与各场景的模型顺序（第一个是主模型，后面是备用）。
  *
  * 还没有 ai_models 时（老系统刚升级、或全新安装），按旧版单套配置（没有就按环境变量 AI_BASE_URL / AI_API_KEY / AI_MODEL）
@@ -50,7 +51,7 @@ type Connection = {
   timeoutSec: number;
 };
 
-type StoredGlobals = { enabled: boolean; batchSize: number; dailyLimit: number };
+type StoredGlobals = { enabled: boolean; batchSize: number; concurrency: number; dailyLimit: number };
 type StoredAi = StoredGlobals & Partial<Connection>;
 type StoredProfile = Connection & { id: string; name: string; enabled: boolean };
 type StoredModels = { profiles: StoredProfile[]; scenes: Record<AiScene, string[]> };
@@ -66,7 +67,8 @@ export type AiSettings = AiGlobals & AiConnection & { preset: string };
 const deepseek = AI_PRESETS.deepseek!;
 const LEGACY_ID = "default";
 
-const DEFAULT_GLOBALS: StoredGlobals = { enabled: true, batchSize: 8, dailyLimit: 3000 };
+// 并发默认 1（一批回来再发下一批）：有的服务商（尤其免费额度）限制并发数，默认不去碰
+const DEFAULT_GLOBALS: StoredGlobals = { enabled: true, batchSize: 8, concurrency: 1, dailyLimit: 3000 };
 
 const DEFAULT_CONNECTION: Connection = {
   preset: "deepseek",
@@ -145,6 +147,7 @@ export function getAiGlobals(): AiGlobals {
   return {
     enabled: raw.enabled !== false,
     batchSize: Math.round(clampNum(raw.batchSize, DEFAULT_GLOBALS.batchSize, 1, 20)),
+    concurrency: Math.round(clampNum(raw.concurrency, DEFAULT_GLOBALS.concurrency, 1, AI_MAX_CONCURRENCY)),
     dailyLimit: Math.round(clampNum(raw.dailyLimit, DEFAULT_GLOBALS.dailyLimit, 0, 1_000_000)),
   };
 }
@@ -453,6 +456,7 @@ export function profileForTest(body: Record<string, unknown>): { profile: AiProf
 export type AiSettingsPatch = {
   enabled?: unknown;
   batchSize?: unknown;
+  concurrency?: unknown;
   dailyLimit?: unknown;
   /** 各场景的模型顺序（第一个是主模型）；report 传空数组表示跟随研判 */
   scenes?: Partial<Record<AiScene, unknown>>;
@@ -510,11 +514,12 @@ export function updateAiSettings(patch: AiSettingsPatch): AiSettingsView {
   }
   if (modelsChanged) saveModels(m);
 
-  if (patch.enabled !== undefined || patch.batchSize !== undefined || patch.dailyLimit !== undefined) {
+  if (patch.enabled !== undefined || patch.batchSize !== undefined || patch.concurrency !== undefined || patch.dailyLimit !== undefined) {
     const cur = getAiGlobals();
     const next: StoredGlobals = {
       enabled: patch.enabled === undefined ? cur.enabled : Boolean(patch.enabled),
       batchSize: patch.batchSize === undefined ? cur.batchSize : Math.round(clampNum(patch.batchSize, cur.batchSize, 1, 20)),
+      concurrency: patch.concurrency === undefined ? cur.concurrency : Math.round(clampNum(patch.concurrency, cur.concurrency, 1, AI_MAX_CONCURRENCY)),
       dailyLimit: patch.dailyLimit === undefined ? cur.dailyLimit : Math.round(clampNum(patch.dailyLimit, cur.dailyLimit, 0, 1_000_000)),
     };
     // 旧版的连接参数原样留在 settings.ai 里（已经迁移进 ai_models，不再读取）

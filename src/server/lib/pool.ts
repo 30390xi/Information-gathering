@@ -61,6 +61,32 @@ export class HostScheduler {
   }
 }
 
+/**
+ * 最多 concurrency 个任务同时跑，哪个跑完了就接着开始下一个（不是一波一波地等）。
+ * 有任务返回 false 就不再开始新任务，已经开始的照常跑完，最后返回 false。
+ * 有任务抛错也不再开始新任务，等其它在跑的都结束了再抛出第一个错误：调用方在 finally 里放开占用标记时，不会还有任务在跑。
+ */
+export async function runPool<T>(items: readonly T[], concurrency: number, task: (item: T) => Promise<boolean>): Promise<boolean> {
+  let next = 0;
+  let stop = false;
+  const lane = async () => {
+    while (!stop && next < items.length) {
+      const item = items[next++]!;
+      let ok = false;
+      try {
+        ok = await task(item);
+      } finally {
+        if (!ok) stop = true;
+      }
+    }
+  };
+  const lanes = Math.min(Math.max(1, Math.floor(concurrency) || 1), items.length);
+  const results = await Promise.allSettled(Array.from({ length: lanes }, lane));
+  const crashed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (crashed) throw crashed.reason;
+  return !stop;
+}
+
 /** 失败退避：间隔 × 2^连续失败次数，封顶「间隔 + 6 小时」，叠加 ±10% 抖动避免扎堆。 */
 export function backoffDelayMs(intervalMs: number, failStreak: number, jitter = Math.random()): number {
   const factor = 2 ** Math.min(Math.max(failStreak, 0), 6);
