@@ -11,7 +11,8 @@
  */
 import { all, get, nowIso, parseJson, run } from "../db.ts";
 import { aiBlockedText, aiReady, aiUsedToday, getAiGlobals } from "../settings.ts";
-import { chatCompletionFor, transportFromCaller, type LegacyAiCaller } from "./router.ts";
+import { chatCompletionFor, transportFromCaller, usableChain, type LegacyAiCaller } from "./router.ts";
+import { isCooling } from "./health.ts";
 import { getProject, type ProjectRow } from "../collect/projects.ts";
 import { entryHighlightWords, isExpression, queriesFromKeywords } from "../collect/matcher.ts";
 import { compileTerm, makeSnippet, type CompiledTerm } from "../lib/text.ts";
@@ -345,11 +346,17 @@ async function analyzeBatch(project: ProjectRow, rows: PendingRow[]): Promise<bo
 }
 
 let draining = false;
-let lastBlockReason: string | null = null;
 
-/** AI 暂停的原因（未配置、额度用完），给界面展示 */
+/** AI 暂停的原因（未配置、额度用完、全部模型冷却中），实时计算给界面展示 */
 export function aiBlockReason(): string | null {
-  return lastBlockReason;
+  const s = getAiGlobals();
+  if (!caller && !aiReady("sentiment")) return aiBlockedText("sentiment");
+  if (s.dailyLimit - aiUsedToday() <= 0) return `今日研判已达上限（${s.dailyLimit} 条），明天自动继续`;
+  if (!caller) {
+    const chain = usableChain("sentiment");
+    if (chain.length > 0 && chain.every((p) => isCooling(p.id))) return "AI 模型均在冷却中（稍后自动重试，或在下方修改配置并测试连接立即恢复）";
+  }
+  return null;
 }
 
 /** 处理到期的待研判命中，返回本轮处理条数。 */
@@ -358,16 +365,13 @@ export async function drainAiQueue(opts: { maxRows?: number } = {}): Promise<num
   draining = true;
   try {
     const s = getAiGlobals();
-    if (!caller && !aiReady("sentiment")) {
-      lastBlockReason = aiBlockedText("sentiment");
-      return 0;
-    }
+    if (!caller && !aiReady("sentiment")) return 0;
     const budget = s.dailyLimit - aiUsedToday();
-    if (budget <= 0) {
-      lastBlockReason = `今日研判已达上限（${s.dailyLimit} 条），明天自动继续`;
-      return 0;
+    if (budget <= 0) return 0;
+    if (!caller) {
+      const chain = usableChain("sentiment");
+      if (chain.length > 0 && chain.every((p) => isCooling(p.id))) return 0;
     }
-    lastBlockReason = null;
     const now = Date.now();
     const rows = all<PendingRow>(
       `SELECT m.id, m.project_id, m.ai_attempts, m.published_at, i.title, i.summary, COALESCE(b.content, '') AS content, i.author, i.site_name, i.platform,

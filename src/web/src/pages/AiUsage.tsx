@@ -3,7 +3,7 @@
  * Token 数来自每次调用接口返回的 usage；费用按下面的单价估算，实际以服务商账单为准。
  */
 import { useState } from "react";
-import { Pencil, RotateCcw, TriangleAlert } from "lucide-react";
+import { Pencil, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
 import type { AiUsageBucket, AiUsageStats, ModelPrice } from "../../../shared/types.ts";
 import { AI_PURPOSE_TEXT, BUILTIN_MODEL_PRICES, TOOL_PURPOSES } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
@@ -210,6 +210,20 @@ function PriceTable({ data, inUse, onSaved }: { data: AiUsageStats; inUse: { mod
       setSaving(false);
     }
   };
+  const removeModel = async (model: string) => {
+    if (!confirm(`删除「${model}」的历史用量记录与自定义单价？（不影响已保存的模型配置）`)) return;
+    setSaving(true);
+    try {
+      await api.del(`/api/ai/usage/model?model=${encodeURIComponent(model)}`);
+      toast(`已删除「${model}」的用量记录`);
+      if (editing === model) setEditing(null);
+      onSaved();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
   const startEdit = (model: string) => {
     const p = pricing.models[model];
     setForm(p ? { cacheHit: String(p.cacheHit), cacheMiss: String(p.cacheMiss), output: String(p.output), peakMultiplier: String(p.peakMultiplier) } : { cacheHit: "", cacheMiss: "", output: "", peakMultiplier: "1" });
@@ -289,6 +303,11 @@ function PriceTable({ data, inUse, onSaved }: { data: AiUsageStats; inUse: { mod
                         {custom && BUILTIN_MODEL_PRICES[model] && (
                           <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" aria-hidden />} onClick={() => void save({ models: { [model]: null } }, `「${model}」已恢复官网参考价`)}>
                             恢复默认
+                          </Button>
+                        )}
+                        {!tagOf.has(model) && (
+                          <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5 text-high" aria-hidden />} onClick={() => void removeModel(model)}>
+                            删除
                           </Button>
                         )}
                       </>

@@ -67,9 +67,9 @@ export class AiUnavailableError extends Error {
   }
 }
 
-/** 密钥无效、余额不足、没有权限：等着也不会好，直接冷却 */
+/** 参数/请求头有误、密钥无效、余额不足、无权访问、地址或模型不存在：等着也不会好，直接冷却 */
 function isSevere(err: unknown): boolean {
-  return err instanceof AiCallError && (err.status === 401 || err.status === 402 || err.status === 403);
+  return err instanceof AiCallError && (err.status === 400 || err.status === 401 || err.status === 402 || err.status === 403 || err.status === 404);
 }
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));

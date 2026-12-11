@@ -41,7 +41,17 @@ export function SettingsPage({ section }: { section: SettingsSection }) {
         <p className="mt-1.5 text-ink-2">{meta.hint}设置保存在数据库里，改完立即生效。</p>
       </header>
       {section === "ai" && (
-        <AiSection initial={data.ai} presets={data.presets} blockReason={system.data?.aiBlockReason ?? null} pending={system.data?.pendingAi ?? 0} health={system.data?.aiHealth ?? null} onSaved={() => void reload()} />
+        <AiSection
+          initial={data.ai}
+          presets={data.presets}
+          blockReason={system.data?.aiBlockReason ?? null}
+          pending={system.data?.pendingAi ?? 0}
+          health={system.data?.aiHealth ?? null}
+          onSaved={() => {
+            void reload();
+            void system.reload();
+          }}
+        />
       )}
       {section === "collect" && (
         <>

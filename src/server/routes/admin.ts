@@ -4,10 +4,10 @@
 import type { Context, Hono } from "hono";
 import { authRequired, checkPassword, clientIp, createApiKey, deleteApiKey, endSession, isLoggedIn, listApiKeys, loginLimiter, refreshSession, revokeApiKey, startSession } from "../auth.ts";
 import { displayBoard, parseProjectIds } from "../display.ts";
-import { aiBlockReason, pendingAiCount, promptPreview, reanalyzeEstimate, requeueMentions } from "../ai/sentiment.ts";
+import { aiBlockReason, kickAi, pendingAiCount, promptPreview, reanalyzeEstimate, requeueMentions } from "../ai/sentiment.ts";
 import { testAi } from "../ai/client.ts";
 import { healthOf, markOk } from "../ai/health.ts";
-import { aiUsageStats } from "../ai/usage.ts";
+import { aiUsageStats, deleteAiModelUsage } from "../ai/usage.ts";
 import {
   aiSettingsView,
   cookieStatus,
@@ -529,7 +529,9 @@ export function registerAdminRoutes(app: Hono): void {
 
   app.put("/api/settings/ai", async (c) => {
     try {
-      return c.json(updateAiSettings((await body(c)) as AiSettingsPatch));
+      const r = updateAiSettings((await body(c)) as AiSettingsPatch);
+      kickAi();
+      return c.json(r);
     } catch (err) {
       return fail(c, err);
     }
@@ -582,6 +584,14 @@ export function registerAdminRoutes(app: Hono): void {
   });
 
   app.get("/api/ai/usage", (c) => c.json(aiUsageStats(Number(c.req.query("days") ?? 7))));
+
+  app.delete("/api/ai/usage/model", (c) => {
+    const model = (c.req.query("model") ?? "").trim();
+    if (!model) return c.json({ error: "缺少 model 参数" }, 400);
+    const deleted = deleteAiModelUsage(model);
+    updateAiPricing({ models: { [model]: null } });
+    return c.json({ ok: true, deleted });
+  });
 
   app.put("/api/settings/ai-pricing", async (c) => {
     try {

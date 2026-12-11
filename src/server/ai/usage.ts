@@ -183,3 +183,10 @@ export function aiUsageStats(daysRaw: number, now = new Date()): AiUsageStats {
     pricing,
   };
 }
+
+/** 清理已删除或填错的模型历史用量记录（不含 search / fetch 工具记录） */
+export function deleteAiModelUsage(model: string): number {
+  const key = model.trim().toLowerCase();
+  if (!key) return 0;
+  return run("DELETE FROM ai_usage WHERE lower(model) = ? AND purpose NOT IN ('search', 'fetch')", key).changes;
+}
