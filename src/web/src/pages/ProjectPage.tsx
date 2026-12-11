@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, FilePlus2, FileText, LoaderCircle, Play, Search } from "lucide-react";
+import { ChevronRight, Download, FilePlus2, FileText, LoaderCircle, Play, Search } from "lucide-react";
 import type { MentionView, Paged, ProjectStats, ProjectView, SentimentLabel, SourceView } from "../../../shared/types.ts";
 import { PLATFORM_LABEL, PLATFORMS } from "../../../shared/types.ts";
 import { api, qs } from "../lib/api.ts";
@@ -9,7 +9,7 @@ import { replaceQuery, useQueryNavigation, type ProjectTab } from "../lib/router
 import { BarList, ShareBar, Waveform } from "../charts.tsx";
 import { MentionDrawer, MentionRow, useMentionNav } from "../components/Mentions.tsx";
 import { ManualEntryDialog } from "../components/ManualEntry.tsx";
-import { Button, Empty, ErrorNote, Pager, Panel, Segmented, Spinner, StatusMark, Toggle, cx, projectStatus, useToast, type Tone } from "../ui.tsx";
+import { Button, Empty, ErrorNote, Pager, Panel, STATUS_META, Segmented, Spinner, StatusMark, Toggle, cx, projectStatus, useToast, type Tone } from "../ui.tsx";
 import { ResultsManager } from "./Results.tsx";
 import { RunsPage } from "./Runs.tsx";
 import { BriefsPage, GenerateBriefDialog } from "./Briefs.tsx";
@@ -98,7 +98,7 @@ export function ProjectHeader({ project: p, tab, onChanged }: { project: Project
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-[26px] leading-tight font-bold">{p.name}</h1>
-            <StatusMark status={projectStatus(p)} />
+            <ProjectStatusBadge project={p} />
           </div>
           <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-ink-2">
             <span className="text-ink-3">关键词</span>
@@ -138,7 +138,7 @@ export function ProjectHeader({ project: p, tab, onChanged }: { project: Project
         </div>
       </header>
       <GenerateBriefDialog open={briefOpen} onClose={() => setBriefOpen(false)} projectId={p.id} />
-      <nav aria-label="项目页面" className="mb-5 flex gap-1 overflow-x-auto border-b border-line">
+      <nav aria-label="项目页面" className="no-scrollbar mb-5 flex gap-1 overflow-x-auto border-b border-line">
         {TABS.map((t) => {
           const on = t.key === tab;
           return (
@@ -155,6 +155,68 @@ export function ProjectHeader({ project: p, tab, onChanged }: { project: Project
       </nav>
     </>
   );
+}
+
+/** 项目头部状态徽章：预警/关注/已停用可点击，直接定位到对应高风险/差评列表或项目设置 */
+function ProjectStatusBadge({ project: p }: { project: ProjectView }) {
+  const status = projectStatus(p);
+  const m = STATUS_META[status];
+  const Icon = m.icon;
+  const scrollToList = () => {
+    window.setTimeout(() => {
+      document.getElementById("list-title")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 80);
+  };
+
+  if (status === "alert") {
+    return (
+      <a
+        href={`#/p/${p.id}?days=7&risk=high`}
+        onClick={scrollToList}
+        title="点击查看近 7 天高风险舆情"
+        className="inline-flex items-center gap-1 rounded-full border border-high/30 bg-high/10 px-2.5 py-0.5 text-[13px] font-medium text-high no-underline transition-colors hover:bg-high/15"
+      >
+        <Icon className="size-3.5 shrink-0" aria-hidden />
+        <span>
+          预警 · 近 7 天 <span className="tnum font-semibold">{fmtNum(p.stats.week.highRisk)}</span> 条高风险
+        </span>
+        <ChevronRight className="size-3.5 shrink-0 opacity-75" aria-hidden />
+      </a>
+    );
+  }
+
+  if (status === "watch") {
+    return (
+      <a
+        href={`#/p/${p.id}?days=7&label=negative`}
+        onClick={scrollToList}
+        title="点击查看近 7 天差评舆情"
+        className="inline-flex items-center gap-1 rounded-full border border-mid/35 bg-mid/10 px-2.5 py-0.5 text-[13px] font-medium text-mid no-underline transition-colors hover:bg-mid/15"
+      >
+        <Icon className="size-3.5 shrink-0" aria-hidden />
+        <span>
+          关注 · 近 7 天 <span className="tnum font-semibold">{fmtNum(p.stats.week.negative)}</span> 条差评
+        </span>
+        <ChevronRight className="size-3.5 shrink-0 opacity-75" aria-hidden />
+      </a>
+    );
+  }
+
+  if (status === "off") {
+    return (
+      <a
+        href={`#/p/${p.id}/edit`}
+        title="项目已停用，点击前往项目设置重新启用"
+        className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-sunken px-2.5 py-0.5 text-[13px] text-ink-2 no-underline transition-colors hover:border-ink-3 hover:text-ink"
+      >
+        <Icon className="size-3.5 shrink-0 text-ink-3" aria-hidden />
+        <span>已停用</span>
+        <ChevronRight className="size-3.5 shrink-0 opacity-70" aria-hidden />
+      </a>
+    );
+  }
+
+  return <StatusMark status={status} />;
 }
 
 /** 舆情看板：时间范围、口碑波形、情感占比、分布、舆情列表 */
