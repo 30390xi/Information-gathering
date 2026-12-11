@@ -152,7 +152,7 @@ function DownloadPanel({ data, onState, reload }: { data: CollectorOverview; onS
         <Button variant="primary" icon={<Apple className="size-4" aria-hidden />} busy={pending === "mac"} disabled={Boolean(pending) || !serverUrl.trim()} onClick={() => download("mac")}>
           下载 Mac 版
         </Button>
-        <span className="self-center text-[13px] text-ink-3">Windows 版约 40 MB；Mac 版约 90 MB，Apple 芯片和 Intel 芯片都能用。都自带运行环境，不用装 Node.js。</span>
+        <span className="self-center text-[13px] text-ink-3">Windows 版约 36 MB；Mac 版约 77 MB，Apple 芯片和 Intel 芯片都能用。都自带运行环境，不用装 Node.js。</span>
       </div>
 
       {rt.status === "preparing" && (

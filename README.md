@@ -422,7 +422,7 @@ curl -H "Authorization: Bearer yq_..." "http://服务器:8788/open/v1/briefs/lat
 
 **多台采集器**：每台电脑有自己的本机编号，「本机采集器」页分别显示每台在线与否、负责的平台、各平台的登录状态、版本和 IP，提示哪个平台没人采、哪个平台几台在重复采；离线、登录失效的预警也按电脑分开（标题带电脑名称）。几台电脑分工时，在各自的窗口里勾选不同的平台即可。换了电脑、不再用的采集器可以在列表里移除。
 
-安装包的缓存在 `data/collector`（运行环境约 190 MB，两个安装包约 130 MB）。服务器上不了网时，按「本机采集器」页的报错把 Node.js 的几个文件手工放进缓存目录；也可以用 `COLLECTOR_NODE_MIRROR` 换镜像站、`HTTPS_PROXY` 走代理，`COLLECTOR_NODE_VERSION` 指定版本（默认 22 版的最新版）。
+安装包的缓存在 `data/collector`（运行环境和两个安装包一共约 400 MB；Windows 版安装包约 36 MB，Mac 版约 77 MB）。服务器上不了网时，按「本机采集器」页的报错把 Node.js 的几个文件手工放进缓存目录；也可以用 `COLLECTOR_NODE_MIRROR` 换镜像站、`HTTPS_PROXY` 走代理，`COLLECTOR_NODE_VERSION` 指定版本（默认 22 版的最新版）。
 
 ### 命令行版
 
