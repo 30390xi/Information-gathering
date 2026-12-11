@@ -2,7 +2,8 @@
  * 读模型：舆情列表、详情、统计、总览、采集记录、导出。管理后台与开放接口共用。
  */
 import { all, get, nowIso, parseJson, run, type Param } from "./db.ts";
-import { aiReady, cookieStatus, getAiSettings } from "./settings.ts";
+import { aiReady, cookieStatus } from "./settings.ts";
+import { sceneStatus } from "./ai/router.ts";
 import { LABEL_SQL, dailyBuckets, getProject, listProjects, toProjectViews } from "./collect/projects.ts";
 import { compileTerm, findHits, type CompiledTerm, type HitKind } from "./lib/text.ts";
 import { getItemComments } from "./collect/store.ts";
@@ -483,7 +484,7 @@ export function overview(): OverviewResponse {
     dayAgo,
     dayAgo,
   );
-  const ai = getAiSettings();
+  const ai = sceneStatus("sentiment");
   const failingSources = listSources()
     .filter((s) => s.enabled)
     .map((s) => ({ s, a: sourceAvailability(s) }))
@@ -501,8 +502,9 @@ export function overview(): OverviewResponse {
     projects,
     latestNegative: listMentions({ label: "negative", days: 7 }, { fold: true }, 1, 8).items,
     health: {
-      aiReady: aiReady(ai),
-      aiModel: ai.model || null,
+      aiReady: aiReady("sentiment"),
+      aiModel: ai.primary?.name ?? null,
+      aiDegraded: ai.degraded,
       failingSources,
       collector: { lastSeenAt: collectorLastSeen() },
       scheduler: isSchedulerOn(),

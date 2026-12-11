@@ -4,10 +4,10 @@
  * 数字一律由系统算：导语里的条数、占比、环比，表格里的阅读量、互动量、转发量，都不经过模型。
  * 模型只写「重点舆情问题分析」「风险研判」「工作建议」这些文字，而且只能依据给它的条目（标题、概要、传播数据），
  * 不得编造数字和事实；每条分析都对应系统列出的某一条舆情。
+ * 用「简报 / 报告撰写」场景的模型（没单独指定时跟随研判），主模型失败自动换备用。
  */
-import { aiReady, getAiSettings, type AiSettings } from "../settings.ts";
-import { chatCompletion, usageOfError } from "../ai/client.ts";
-import { recordAiUsage, type TokenUsage } from "../ai/usage.ts";
+import { aiBlockedText, aiReady } from "../settings.ts";
+import { chatCompletionFor, transportFromCaller, type LegacyAiCaller } from "../ai/router.ts";
 import { fmtCount } from "../tibet/metrics.ts";
 import { DEFAULT_SPECIAL_MEDIA } from "../tibet/media.ts";
 import { getTibetSettings } from "../tibet/settings.ts";
@@ -45,7 +45,7 @@ import {
   type ReportStat,
 } from "../../shared/types.ts";
 
-export type ReportAiCaller = (prompts: { system: string; user: string }, s: AiSettings) => Promise<{ content: string; model: string; usage?: TokenUsage | null }>;
+export type ReportAiCaller = LegacyAiCaller;
 let aiCaller: ReportAiCaller | null = null;
 /** 测试用：替换真实的模型调用 */
 export function setReportAiForTest(fn: ReportAiCaller | null): void {
@@ -258,27 +258,31 @@ const rowForAi = (r: ReportRow, index: number) => ({
 
 type AiOut = Record<string, unknown>;
 
-async function callAi(kind: ReportKind, payload: unknown, s: AiSettings): Promise<{ data: AiOut; model: string }> {
-  const system = `${SYSTEM_BASE}\n\n${SCHEMA[kind]}`;
-  const user = JSON.stringify(payload);
+function parseAiOut(content: string): AiOut {
+  const text = content.trim();
+  let data: unknown;
   try {
-    const r = aiCaller ? await aiCaller({ system, user }, s) : await chatCompletion(s, { system, user }, { maxTokens: 4000, signal: AbortSignal.timeout(Math.max(s.timeoutSec, 120) * 1000) });
-    recordAiUsage({ purpose: "brief", model: s.model, usage: r.usage ?? null, ok: true });
-    const text = r.content.trim();
-    let data: unknown;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      const obj = /\{[\s\S]*\}/.exec(text)?.[0];
-      if (!obj) throw new Error("AI 没有返回 JSON");
-      data = JSON.parse(obj);
-    }
-    if (!data || typeof data !== "object") throw new Error("AI 返回格式不对");
-    return { data: data as AiOut, model: r.model };
-  } catch (err) {
-    if (!aiCaller) recordAiUsage({ purpose: "brief", model: s.model, usage: usageOfError(err), ok: false });
-    throw err;
+    data = JSON.parse(text);
+  } catch {
+    const obj = /\{[\s\S]*\}/.exec(text)?.[0];
+    if (!obj) throw new Error("AI 没有返回 JSON");
+    data = JSON.parse(obj);
   }
+  if (!data || typeof data !== "object") throw new Error("AI 返回格式不对");
+  return data as AiOut;
+}
+
+/** 调模型写分析研判（用量按实际调用的模型记在「简报 / 报告撰写」下）；一次要写很多字，超时至少给 120 秒 */
+async function callAi(kind: ReportKind, payload: unknown): Promise<{ data: AiOut; model: string }> {
+  const r = await chatCompletionFor("report", { system: `${SYSTEM_BASE}\n\n${SCHEMA[kind]}`, user: JSON.stringify(payload) }, {
+    purpose: "brief",
+    maxTokens: 4000,
+    minTimeoutSec: 120,
+    parse: parseAiOut,
+    transport: aiCaller ? transportFromCaller(aiCaller) : undefined,
+    label: `（${KIND_TITLE[kind]}）`,
+  });
+  return { data: r.value, model: r.model };
 }
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+\n/g, "\n").trim().slice(0, max) : "");
@@ -453,8 +457,7 @@ export async function composeReport(input: ComposeInput): Promise<{ content: Rep
     ];
   }
 
-  const s = getAiSettings();
-  if (!aiCaller && !aiReady(s)) return { content: { ...base, aiError: s.enabled ? "AI 未配置（系统设置 → AI 模型），分析研判按规则生成" : "AI 研判已关闭，分析研判按规则生成" }, model: null };
+  if (!aiCaller && !aiReady("report")) return { content: { ...base, aiError: `${aiBlockedText("report")}，分析研判按规则生成` }, model: null };
   if (!counts.total) return { content: base, model: null };
 
   const payload = {
@@ -470,7 +473,7 @@ export async function composeReport(input: ComposeInput): Promise<{ content: Rep
     ...(topic ? { topic: { 名称: topic.name, 条数: topic.total, 负面: topic.negative, 负面条目: topic.rows.map((x) => x.title.slice(0, 60)) } } : {}),
   };
   try {
-    const { data, model } = await callAi(kind, payload, s);
+    const { data, model } = await callAi(kind, payload);
     const out: ReportContent = { ...base, writer: "ai" };
     if (kind === "daily" || kind === "weekly") {
       const ana = analysisFrom(data.analysis, negatives, kind === "daily" ? 6 : 8);

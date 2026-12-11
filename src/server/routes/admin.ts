@@ -6,12 +6,18 @@ import { authRequired, checkPassword, clientIp, createApiKey, deleteApiKey, endS
 import { displayBoard, parseProjectIds } from "../display.ts";
 import { aiBlockReason, pendingAiCount, promptPreview, reanalyzeEstimate, requeueMentions } from "../ai/sentiment.ts";
 import { testAi } from "../ai/client.ts";
+import { healthOf, markOk } from "../ai/health.ts";
 import { aiUsageStats } from "../ai/usage.ts";
 import {
   aiSettingsView,
   cookieStatus,
-  getAiSettings,
+  createAiProfile,
+  deleteAiProfile,
+  duplicateAiProfile,
   getBriefSchedule,
+  listAiProfiles,
+  profileForTest,
+  updateAiProfile,
   getCollectSettings,
   getCookieHeader,
   saveWeiboCheck,
@@ -87,6 +93,8 @@ function idParam(c: Context): number {
 function fail(c: Context, err: unknown, status: 400 | 404 | 409 = 400): Response {
   return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
 }
+
+const missingProfile = (err: unknown) => err instanceof Error && err.message === "模型配置不存在";
 
 const LABELS = new Set(["positive", "neutral", "negative", "pending"]);
 const RISKS = new Set(["none", "low", "medium", "high"]);
@@ -232,6 +240,7 @@ export function registerAdminRoutes(app: Hono): void {
       authRequired: authRequired(),
       scheduler: isSchedulerOn(),
       aiBlockReason: aiBlockReason(),
+      aiHealth: listAiProfiles().map((p) => healthOf(p.id)),
       pendingAi: pendingAiCount(),
       pendingContent: pendingContentCount(),
       collectorLastSeen: collectorLastSeen(),
@@ -526,11 +535,49 @@ export function registerAdminRoutes(app: Hono): void {
     }
   });
 
+  /** 测试一套模型：profileId 指定已保存的（不传是研判主模型），profile 传表单上还没保存的参数（密钥留空沿用已保存的） */
   app.post("/api/settings/ai/test", async (c) => {
     try {
-      return c.json(await testAi(getAiSettings()));
+      const { profile, saved } = profileForTest(await body(c));
+      const r = await testAi(profile);
+      // 测的就是已保存的配置且连通了：解除它的冷却
+      if (saved && r.ok) markOk(profile.id);
+      return c.json({ ...r, profileName: profile.name });
     } catch (err) {
       return fail(c, err);
+    }
+  });
+
+  /* 多套模型配置：新增、修改（密钥留空不改）、复制、删除（场景里引用的一并移除） */
+  app.post("/api/settings/ai/profiles", async (c) => {
+    try {
+      return c.json(createAiProfile(await body(c)));
+    } catch (err) {
+      return fail(c, err, missingProfile(err) ? 404 : 400);
+    }
+  });
+
+  app.put("/api/settings/ai/profiles/:id", async (c) => {
+    try {
+      return c.json(updateAiProfile(c.req.param("id"), await body(c)));
+    } catch (err) {
+      return fail(c, err, missingProfile(err) ? 404 : 400);
+    }
+  });
+
+  app.post("/api/settings/ai/profiles/:id/duplicate", (c) => {
+    try {
+      return c.json(duplicateAiProfile(c.req.param("id")));
+    } catch (err) {
+      return fail(c, err, missingProfile(err) ? 404 : 400);
+    }
+  });
+
+  app.delete("/api/settings/ai/profiles/:id", (c) => {
+    try {
+      return c.json(deleteAiProfile(c.req.param("id")));
+    } catch (err) {
+      return fail(c, err, missingProfile(err) ? 404 : 400);
     }
   });
 

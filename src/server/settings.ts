@@ -2,16 +2,25 @@
  * 网页里可改的设置（存在 settings 表，重启不丢）：AI 模型、采集参数、平台 Cookie。
  * 密钥与 Cookie 用 AES-GCM 加密保存，接口只返回打码后的样子。
  */
+import { randomBytes } from "node:crypto";
 import { config } from "./config.ts";
 import { get, getSetting, setSetting } from "./db.ts";
 import { decryptSecret, encryptSecret, maskSecret } from "./lib/crypto.ts";
+import { healthOf } from "./ai/health.ts";
 import {
+  AI_MAX_CHAIN,
+  AI_MAX_PROFILES,
   AI_PRESETS,
+  AI_SCENES,
+  AI_SCENE_TEXT,
   BUILTIN_MODEL_PRICES,
   type CookieStatusView,
   type WeiboCheck,
   BUILTIN_TOOL_PRICES,
   type AiPricing,
+  type AiProfileMutation,
+  type AiProfileView,
+  type AiScene,
   type AiSettingsView,
   type AlertRules,
   type BriefSchedule,
@@ -20,11 +29,16 @@ import {
 } from "../shared/types.ts";
 
 /* ------------------------------------------------------------------ *
- * AI
+ * AI：全局参数 + 多套模型配置 + 场景分配
+ *
+ * settings.ai        全局参数：总开关、每批条数、每日上限。旧版的单套连接参数也存在这里，升级后只用来迁移成第一套模型配置。
+ * settings.ai_models 多套模型配置（密钥 AES-GCM 加密）与各场景的模型顺序（第一个是主模型，后面是备用）。
+ *
+ * 还没有 ai_models 时（老系统刚升级、或全新安装），按旧版单套配置（没有就按环境变量 AI_BASE_URL / AI_API_KEY / AI_MODEL）
+ * 现场转成 id 为 default 的一套，作为研判主模型，报告跟随研判；第一次保存任何 AI 设置时写进 ai_models。
  * ------------------------------------------------------------------ */
 
-type StoredAi = {
-  enabled: boolean;
+type Connection = {
   preset: string;
   baseUrl: string;
   model: string;
@@ -33,16 +47,27 @@ type StoredAi = {
   extraBody: string;
   temperature: number;
   timeoutSec: number;
-  batchSize: number;
-  dailyLimit: number;
 };
 
-export type AiSettings = Omit<StoredAi, "apiKeyEnc"> & { apiKey: string };
+type StoredGlobals = { enabled: boolean; batchSize: number; dailyLimit: number };
+type StoredAi = StoredGlobals & Partial<Connection>;
+type StoredProfile = Connection & { id: string; name: string; enabled: boolean };
+type StoredModels = { profiles: StoredProfile[]; scenes: Record<AiScene, string[]> };
+
+/** 调模型要用的连接参数 */
+export type AiConnection = Omit<Connection, "apiKeyEnc" | "preset"> & { apiKey: string };
+/** 一套模型配置（密钥已解密，只在服务端用） */
+export type AiProfile = AiConnection & { id: string; name: string; enabled: boolean; preset: string };
+export type AiGlobals = StoredGlobals;
+/** 旧版单套配置的形状：全局参数 + 一套模型的连接参数（测试钩子、旧代码沿用） */
+export type AiSettings = AiGlobals & AiConnection & { preset: string };
 
 const deepseek = AI_PRESETS.deepseek!;
+const LEGACY_ID = "default";
 
-const DEFAULT_AI: StoredAi = {
-  enabled: true,
+const DEFAULT_GLOBALS: StoredGlobals = { enabled: true, batchSize: 8, dailyLimit: 3000 };
+
+const DEFAULT_CONNECTION: Connection = {
   preset: "deepseek",
   baseUrl: deepseek.baseUrl,
   model: deepseek.model,
@@ -51,41 +76,11 @@ const DEFAULT_AI: StoredAi = {
   extraBody: deepseek.extraBody,
   temperature: 0,
   timeoutSec: 90,
-  batchSize: 8,
-  dailyLimit: 3000,
 };
 
 function clampNum(v: unknown, fallback: number, min: number, max: number): number {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(Math.max(n, min), max) : fallback;
-}
-
-function storedAi(): StoredAi {
-  const raw = getSetting<Partial<StoredAi> | null>("ai", null);
-  if (!raw) {
-    // 首次启动：可用环境变量预填
-    return {
-      ...DEFAULT_AI,
-      baseUrl: config.aiBaseUrl || DEFAULT_AI.baseUrl,
-      model: config.aiModel || DEFAULT_AI.model,
-      apiKeyEnc: config.aiApiKey ? encryptSecret(config.aiApiKey) : "",
-      preset: config.aiBaseUrl && !/deepseek\.com/i.test(config.aiBaseUrl) ? "custom" : "deepseek",
-      extraBody: config.aiBaseUrl && !/deepseek\.com/i.test(config.aiBaseUrl) ? "" : DEFAULT_AI.extraBody,
-    };
-  }
-  return {
-    enabled: raw.enabled !== false,
-    preset: typeof raw.preset === "string" ? raw.preset : DEFAULT_AI.preset,
-    baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : DEFAULT_AI.baseUrl,
-    model: typeof raw.model === "string" ? raw.model : DEFAULT_AI.model,
-    apiKeyEnc: typeof raw.apiKeyEnc === "string" ? raw.apiKeyEnc : "",
-    jsonMode: raw.jsonMode !== false,
-    extraBody: typeof raw.extraBody === "string" ? raw.extraBody : "",
-    temperature: clampNum(raw.temperature, DEFAULT_AI.temperature, 0, 2),
-    timeoutSec: clampNum(raw.timeoutSec, DEFAULT_AI.timeoutSec, 10, 600),
-    batchSize: Math.round(clampNum(raw.batchSize, DEFAULT_AI.batchSize, 1, 20)),
-    dailyLimit: Math.round(clampNum(raw.dailyLimit, DEFAULT_AI.dailyLimit, 0, 1_000_000)),
-  };
 }
 
 function decryptOrEmpty(enc: string): string {
@@ -97,11 +92,6 @@ function decryptOrEmpty(enc: string): string {
   }
 }
 
-export function getAiSettings(): AiSettings {
-  const { apiKeyEnc, ...rest } = storedAi();
-  return { ...rest, apiKey: decryptOrEmpty(apiKeyEnc) };
-}
-
 function isLocalBase(baseUrl: string): boolean {
   try {
     const host = new URL(baseUrl).hostname;
@@ -111,9 +101,13 @@ function isLocalBase(baseUrl: string): boolean {
   }
 }
 
-/** 本地模型（Ollama 等）可以不填密钥 */
-export function aiReady(s: AiSettings = getAiSettings()): boolean {
-  return s.enabled && Boolean(s.baseUrl && s.model) && (Boolean(s.apiKey) || isLocalBase(s.baseUrl));
+/** 接口地址是不是 DeepSeek 官方的（api.deepseek.com 等） */
+export function isDeepseekUrl(baseUrl: string): boolean {
+  try {
+    return /(^|\.)deepseek\.com$/i.test(new URL(baseUrl).hostname);
+  } catch {
+    return false;
+  }
 }
 
 /** 额外请求参数：必须是 JSON 对象 */
@@ -125,33 +119,210 @@ export function parseExtraBody(text: string): Record<string, unknown> {
   return v as Record<string, unknown>;
 }
 
+function storedAiRaw(): Partial<StoredAi> | null {
+  return getSetting<Partial<StoredAi> | null>("ai", null);
+}
+
+export function getAiGlobals(): AiGlobals {
+  const raw = storedAiRaw() ?? {};
+  return {
+    enabled: raw.enabled !== false,
+    batchSize: Math.round(clampNum(raw.batchSize, DEFAULT_GLOBALS.batchSize, 1, 20)),
+    dailyLimit: Math.round(clampNum(raw.dailyLimit, DEFAULT_GLOBALS.dailyLimit, 0, 1_000_000)),
+  };
+}
+
+/** 没起名字时按服务商和模型起一个 */
+function profileNameFor(c: Pick<Connection, "baseUrl" | "model">): string {
+  if (isDeepseekUrl(c.baseUrl)) return `DeepSeek（${c.model || "未填模型"}）`;
+  if (c.model) return c.model.slice(0, 40);
+  try {
+    return new URL(c.baseUrl).hostname.slice(0, 40);
+  } catch {
+    return "自定义模型";
+  }
+}
+
+/** 读出来的连接参数逐项兜底（与旧版读取单套配置的规则一致，迁移不丢、不改值） */
+function cleanConnection(raw: Partial<Connection>): Connection {
+  return {
+    preset: typeof raw.preset === "string" ? raw.preset : DEFAULT_CONNECTION.preset,
+    baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : DEFAULT_CONNECTION.baseUrl,
+    model: typeof raw.model === "string" ? raw.model : DEFAULT_CONNECTION.model,
+    apiKeyEnc: typeof raw.apiKeyEnc === "string" ? raw.apiKeyEnc : "",
+    jsonMode: raw.jsonMode !== false,
+    extraBody: typeof raw.extraBody === "string" ? raw.extraBody : "",
+    temperature: clampNum(raw.temperature, DEFAULT_CONNECTION.temperature, 0, 2),
+    timeoutSec: clampNum(raw.timeoutSec, DEFAULT_CONNECTION.timeoutSec, 10, 600),
+  };
+}
+
+/** 旧版单套配置（没有就用环境变量）转成的第一套模型配置 */
+function legacyProfile(): StoredProfile {
+  const raw = storedAiRaw();
+  let conn: Connection;
+  if (!raw) {
+    // 首次启动：可用环境变量预填
+    const custom = Boolean(config.aiBaseUrl) && !/deepseek\.com/i.test(config.aiBaseUrl);
+    conn = {
+      ...DEFAULT_CONNECTION,
+      baseUrl: config.aiBaseUrl || DEFAULT_CONNECTION.baseUrl,
+      model: config.aiModel || DEFAULT_CONNECTION.model,
+      apiKeyEnc: config.aiApiKey ? encryptSecret(config.aiApiKey) : "",
+      preset: custom ? "custom" : "deepseek",
+      extraBody: custom ? "" : DEFAULT_CONNECTION.extraBody,
+    };
+  } else {
+    conn = cleanConnection(raw);
+  }
+  return { id: LEGACY_ID, name: profileNameFor(conn), enabled: true, ...conn };
+}
+
+function cleanStoredProfile(v: unknown): StoredProfile | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Partial<StoredProfile>;
+  if (typeof o.id !== "string" || !o.id) return null;
+  const conn = cleanConnection(o);
+  return { id: o.id, name: typeof o.name === "string" && o.name.trim() ? o.name.trim().slice(0, 40) : profileNameFor(conn), enabled: o.enabled !== false, ...conn };
+}
+
+function storedModels(): StoredModels {
+  const raw = getSetting<Partial<StoredModels> | null>("ai_models", null);
+  if (!raw || !Array.isArray(raw.profiles)) {
+    const p = legacyProfile();
+    return { profiles: [p], scenes: { sentiment: [p.id], report: [] } };
+  }
+  const profiles: StoredProfile[] = [];
+  for (const x of raw.profiles) {
+    const p = cleanStoredProfile(x);
+    if (p && !profiles.some((q) => q.id === p.id)) profiles.push(p);
+  }
+  const ids = new Set(profiles.map((p) => p.id));
+  const chain = (v: unknown) => (Array.isArray(v) ? [...new Set(v.map(String))].filter((id) => ids.has(id)).slice(0, AI_MAX_CHAIN) : []);
+  return { profiles, scenes: { sentiment: chain(raw.scenes?.sentiment), report: chain(raw.scenes?.report) } };
+}
+
+function saveModels(m: StoredModels): void {
+  setSetting("ai_models", m);
+}
+
+/** 写任何 AI 设置之前：还是旧版单套配置时，先把转出来的第一套落盘（环境变量里的密钥也从这时起固定下来） */
+function ensureModelsSaved(): void {
+  if (!getSetting<unknown>("ai_models", null)) saveModels(storedModels());
+}
+
+function resolve(p: StoredProfile): AiProfile {
+  const { apiKeyEnc, ...rest } = p;
+  return { ...rest, apiKey: decryptOrEmpty(apiKeyEnc) };
+}
+
+export function listAiProfiles(): AiProfile[] {
+  return storedModels().profiles.map(resolve);
+}
+
+/** 能不能用：启用了、地址和模型都填了、有密钥（本地模型可以不填）。requireKey = false 时不看密钥（测试钩子） */
+export function profileUsable(p: Pick<AiProfile, "enabled" | "baseUrl" | "model" | "apiKey">, requireKey = true): boolean {
+  return p.enabled && Boolean(p.baseUrl && p.model) && (!requireKey || Boolean(p.apiKey) || isLocalBase(p.baseUrl));
+}
+
+function sceneIds(scene: AiScene, m: StoredModels): string[] {
+  return scene === "report" && !m.scenes.report.length ? m.scenes.sentiment : m.scenes[scene];
+}
+
+/** 场景实际用的模型顺序（报告没单独指定时跟随研判），含停用、没配好的，调用方自己筛 */
+export function sceneProfiles(scene: AiScene): AiProfile[] {
+  const m = storedModels();
+  const byId = new Map(m.profiles.map((p) => [p.id, p]));
+  return sceneIds(scene, m).flatMap((id) => {
+    const p = byId.get(id);
+    return p ? [resolve(p)] : [];
+  });
+}
+
+/** 总开关打开，且这个场景至少有一套能用的模型 */
+export function aiReady(scene: AiScene = "sentiment"): boolean {
+  return getAiGlobals().enabled && sceneProfiles(scene).some((p) => profileUsable(p));
+}
+
+/** AI 不可用时给界面看的原因 */
+export function aiBlockedText(scene: AiScene = "sentiment"): string {
+  if (!getAiGlobals().enabled) return "AI 研判已关闭";
+  if (sceneProfiles(scene).length) return "AI 未配置（系统设置 → AI 模型）";
+  // 报告跟随研判时，缺的其实是研判的模型
+  const own = scene === "report" && !storedModels().scenes.report.length ? "sentiment" : scene;
+  return `AI 未配置：「${AI_SCENE_TEXT[own]}」还没有指定模型（系统设置 → AI 模型）`;
+}
+
+export function settingsFor(p: AiProfile, g: AiGlobals = getAiGlobals()): AiSettings {
+  return { ...g, preset: p.preset, baseUrl: p.baseUrl, model: p.model, apiKey: p.apiKey, jsonMode: p.jsonMode, extraBody: p.extraBody, temperature: p.temperature, timeoutSec: p.timeoutSec };
+}
+
+/** 旧接口：全局参数 + 舆情研判主模型的连接参数 */
+export function getAiSettings(): AiSettings {
+  const p = sceneProfiles("sentiment")[0] ?? resolve({ ...DEFAULT_CONNECTION, id: "", name: "", enabled: true });
+  return settingsFor(p);
+}
+
 export function aiUsedToday(): number {
   const start = new Date();
   start.setHours(0, 0, 0, 0);
   return get<{ n: number }>("SELECT COUNT(*) AS n FROM mentions WHERE ai_status = 'done' AND ai_at >= ?", start.toISOString())?.n ?? 0;
 }
 
-export function aiSettingsView(): AiSettingsView {
-  const s = getAiSettings();
-  const { apiKey, ...rest } = s;
-  return { ...rest, hasApiKey: Boolean(apiKey), apiKeyMasked: maskSecret(apiKey), usedToday: aiUsedToday(), ready: aiReady(s) };
+function profileView(p: AiProfile): AiProfileView {
+  return {
+    id: p.id,
+    name: p.name,
+    enabled: p.enabled,
+    preset: p.preset,
+    baseUrl: p.baseUrl,
+    model: p.model,
+    hasApiKey: Boolean(p.apiKey),
+    apiKeyMasked: maskSecret(p.apiKey),
+    jsonMode: p.jsonMode,
+    extraBody: p.extraBody,
+    temperature: p.temperature,
+    timeoutSec: p.timeoutSec,
+    complete: profileUsable({ ...p, enabled: true }),
+    deepseek: isDeepseekUrl(p.baseUrl),
+  };
 }
 
-export type AiSettingsPatch = Partial<Omit<AiSettings, "apiKey">> & { apiKey?: string };
+export function aiSettingsView(): AiSettingsView {
+  const g = getAiGlobals();
+  const m = storedModels();
+  const profiles = m.profiles.map(resolve);
+  const byId = new Map(profiles.map((p) => [p.id, p]));
+  return {
+    ...g,
+    usedToday: aiUsedToday(),
+    ready: g.enabled && sceneIds("sentiment", m).some((id) => byId.has(id) && profileUsable(byId.get(id)!)),
+    profiles: profiles.map(profileView),
+    scenes: { sentiment: [...m.scenes.sentiment], report: [...m.scenes.report] },
+    health: profiles.map((p) => healthOf(p.id)),
+    hasDeepseekKey: Boolean(deepseekKeyFromAi()),
+  };
+}
 
-export function updateAiSettings(patch: AiSettingsPatch): AiSettingsView {
-  const cur = storedAi();
-  const next: StoredAi = { ...cur };
+function cleanBaseUrl(v: string): string {
+  const url = v.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
+  if (url && !/^https?:\/\//i.test(url)) throw new Error("接口地址必须以 http:// 或 https:// 开头");
+  return url;
+}
+
+/**
+ * 把表单 / 接口传来的字段合并进一套配置。密钥：留空表示不修改，clearApiKey = true 才清除。
+ * 改了地址或模型时检查必填；只开关启用、换密钥时不检查（迁移来的老配置可能本来就没填全）。
+ */
+function applyProfileInput(cur: StoredProfile, patch: Record<string, unknown>): StoredProfile {
+  const next: StoredProfile = { ...cur };
+  if (typeof patch.name === "string") next.name = patch.name.trim().slice(0, 40);
   if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
   if (typeof patch.preset === "string") next.preset = patch.preset in AI_PRESETS ? patch.preset : "custom";
-  if (typeof patch.baseUrl === "string") {
-    const url = patch.baseUrl.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
-    if (url && !/^https?:\/\//i.test(url)) throw new Error("接口地址必须以 http:// 或 https:// 开头");
-    next.baseUrl = url;
-  }
-  if (typeof patch.model === "string") next.model = patch.model.trim();
+  if (typeof patch.baseUrl === "string") next.baseUrl = cleanBaseUrl(patch.baseUrl);
+  if (typeof patch.model === "string") next.model = patch.model.trim().slice(0, 120);
   if (typeof patch.apiKey === "string" && patch.apiKey.trim()) next.apiKeyEnc = encryptSecret(patch.apiKey.trim());
-  if (patch.apiKey === "") next.apiKeyEnc = "";
+  if (patch.clearApiKey === true) next.apiKeyEnc = "";
   if (patch.jsonMode !== undefined) next.jsonMode = Boolean(patch.jsonMode);
   if (typeof patch.extraBody === "string") {
     parseExtraBody(patch.extraBody);
@@ -159,20 +330,191 @@ export function updateAiSettings(patch: AiSettingsPatch): AiSettingsView {
   }
   if (patch.temperature !== undefined) next.temperature = clampNum(patch.temperature, cur.temperature, 0, 2);
   if (patch.timeoutSec !== undefined) next.timeoutSec = clampNum(patch.timeoutSec, cur.timeoutSec, 10, 600);
-  if (patch.batchSize !== undefined) next.batchSize = Math.round(clampNum(patch.batchSize, cur.batchSize, 1, 20));
-  if (patch.dailyLimit !== undefined) next.dailyLimit = Math.round(clampNum(patch.dailyLimit, cur.dailyLimit, 0, 1_000_000));
-  setSetting("ai", next);
+  if (typeof patch.baseUrl === "string" || typeof patch.model === "string") {
+    if (!next.baseUrl) throw new Error("请填写接口地址");
+    if (!next.model) throw new Error("请填写模型名");
+  }
+  if (!next.name) next.name = profileNameFor(next);
+  return next;
+}
+
+function presetProfile(id: string, presetKey: unknown): StoredProfile {
+  const key = typeof presetKey === "string" && presetKey in AI_PRESETS ? presetKey : "custom";
+  const p = AI_PRESETS[key]!;
+  return { ...DEFAULT_CONNECTION, id, name: "", enabled: true, preset: key, baseUrl: p.baseUrl, model: p.model, jsonMode: p.jsonMode, extraBody: p.extraBody };
+}
+
+function newProfileId(m: StoredModels): string {
+  const used = new Set(m.profiles.map((p) => p.id));
+  let id = "";
+  do id = `m_${randomBytes(4).toString("hex")}`;
+  while (used.has(id));
+  return id;
+}
+
+function findProfile(m: StoredModels, id: string): StoredProfile {
+  const p = m.profiles.find((x) => x.id === id);
+  if (!p) throw new Error("模型配置不存在");
+  return p;
+}
+
+export function createAiProfile(input: Record<string, unknown>): AiProfileMutation {
+  ensureModelsSaved();
+  const m = storedModels();
+  if (m.profiles.length >= AI_MAX_PROFILES) throw new Error(`最多保存 ${AI_MAX_PROFILES} 套模型配置`);
+  const base = presetProfile(newProfileId(m), input.preset);
+  const p = applyProfileInput(base, { baseUrl: base.baseUrl, model: base.model, ...input });
+  m.profiles.push(p);
+  // 研判还没有指定模型时，第一套就当主模型
+  if (!m.scenes.sentiment.length) m.scenes.sentiment = [p.id];
+  saveModels(m);
+  return { ai: aiSettingsView(), profileId: p.id, removedFrom: [] };
+}
+
+export function updateAiProfile(id: string, patch: Record<string, unknown>): AiProfileMutation {
+  ensureModelsSaved();
+  const m = storedModels();
+  const i = m.profiles.indexOf(findProfile(m, id));
+  m.profiles[i] = applyProfileInput(m.profiles[i]!, patch);
+  saveModels(m);
+  return { ai: aiSettingsView(), profileId: id, removedFrom: [] };
+}
+
+/** 复制一套（连同密钥），名字后面加「副本」，不进任何场景 */
+export function duplicateAiProfile(id: string): AiProfileMutation {
+  ensureModelsSaved();
+  const m = storedModels();
+  if (m.profiles.length >= AI_MAX_PROFILES) throw new Error(`最多保存 ${AI_MAX_PROFILES} 套模型配置`);
+  const src = findProfile(m, id);
+  const names = new Set(m.profiles.map((p) => p.name));
+  let name = `${src.name.slice(0, 34)} 副本`;
+  for (let n = 2; names.has(name); n += 1) name = `${src.name.slice(0, 32)} 副本 ${n}`;
+  const copy: StoredProfile = { ...src, id: newProfileId(m), name };
+  m.profiles.push(copy);
+  saveModels(m);
+  return { ai: aiSettingsView(), profileId: copy.id, removedFrom: [] };
+}
+
+/** 删除；场景里引用了它的一并移除 */
+export function deleteAiProfile(id: string): AiProfileMutation {
+  ensureModelsSaved();
+  const m = storedModels();
+  findProfile(m, id);
+  m.profiles = m.profiles.filter((p) => p.id !== id);
+  const removedFrom = AI_SCENES.filter((scene) => m.scenes[scene].includes(id));
+  for (const scene of removedFrom) m.scenes[scene] = m.scenes[scene].filter((x) => x !== id);
+  saveModels(m);
+  return { ai: aiSettingsView(), profileId: id, removedFrom };
+}
+
+/**
+ * 测试连接用的配置：
+ * - profileId 指定已保存的一套；同时传了 profile（表单上还没保存的改动）就在它上面改，密钥留空沿用这套已保存的；
+ * - 只传 profile：新增中、还没保存的一套，只用表单里填的密钥（不会借用别的配置的密钥）；
+ * - 都不传：测研判主模型。
+ */
+export function profileForTest(body: Record<string, unknown>): { profile: AiProfile; saved: boolean } {
+  const m = storedModels();
+  const id = typeof body.profileId === "string" && body.profileId ? body.profileId : null;
+  const draft = body.profile && typeof body.profile === "object" ? (body.profile as Record<string, unknown>) : null;
+  const base = id
+    ? findProfile(m, id)
+    : draft
+      ? presetProfile("", draft.preset)
+      : sceneIds("sentiment", m).map((x) => m.profiles.find((p) => p.id === x)).find(Boolean) ?? m.profiles[0];
+  if (!base) throw new Error("还没有模型配置");
+  const p = draft ? applyProfileInput(base, { baseUrl: base.baseUrl, model: base.model, ...draft }) : base;
+  return { profile: resolve(p), saved: Boolean(base.id && !draft) };
+}
+
+export type AiSettingsPatch = {
+  enabled?: unknown;
+  batchSize?: unknown;
+  dailyLimit?: unknown;
+  /** 各场景的模型顺序（第一个是主模型）；report 传空数组表示跟随研判 */
+  scenes?: Partial<Record<AiScene, unknown>>;
+  /** 以下是旧接口的单套连接参数：改的是舆情研判的主模型 */
+  preset?: unknown;
+  baseUrl?: unknown;
+  model?: unknown;
+  apiKey?: unknown;
+  jsonMode?: unknown;
+  extraBody?: unknown;
+  temperature?: unknown;
+  timeoutSec?: unknown;
+};
+
+const LEGACY_CONNECTION_KEYS = ["preset", "baseUrl", "model", "apiKey", "jsonMode", "extraBody", "temperature", "timeoutSec"] as const;
+
+/** 改全局参数、场景分配；兼容旧接口直接改连接参数（落到研判主模型上） */
+export function updateAiSettings(patch: AiSettingsPatch): AiSettingsView {
+  ensureModelsSaved();
+  const m = storedModels();
+  let modelsChanged = false;
+
+  if (patch.scenes && typeof patch.scenes === "object") {
+    const ids = new Set(m.profiles.map((p) => p.id));
+    for (const scene of AI_SCENES) {
+      const v = patch.scenes[scene];
+      if (v === undefined) continue;
+      if (!Array.isArray(v)) throw new Error("场景的模型顺序格式不对");
+      const chain = [...new Set(v.map(String))];
+      const missing = chain.find((x) => !ids.has(x));
+      if (missing) throw new Error(`模型配置不存在：${missing}`);
+      if (chain.length > AI_MAX_CHAIN) throw new Error(`每个场景最多排 ${AI_MAX_CHAIN} 套模型（1 个主模型 + ${AI_MAX_CHAIN - 1} 个备用）`);
+      m.scenes[scene] = chain;
+      modelsChanged = true;
+    }
+  }
+
+  const legacy: Record<string, unknown> = {};
+  for (const k of LEGACY_CONNECTION_KEYS) if (patch[k] !== undefined) legacy[k] = patch[k];
+  if (Object.keys(legacy).length) {
+    // 旧接口传空字符串表示清除密钥
+    if (legacy.apiKey === "") legacy.clearApiKey = true;
+    const primary = m.scenes.sentiment[0];
+    if (primary) {
+      const i = m.profiles.findIndex((p) => p.id === primary);
+      m.profiles[i] = applyProfileInput(m.profiles[i]!, legacy);
+    } else {
+      if (m.profiles.length >= AI_MAX_PROFILES) throw new Error(`最多保存 ${AI_MAX_PROFILES} 套模型配置`);
+      const base = presetProfile(newProfileId(m), legacy.preset ?? "deepseek");
+      const p = applyProfileInput(base, legacy);
+      m.profiles.push(p);
+      m.scenes.sentiment = [p.id];
+    }
+    modelsChanged = true;
+  }
+  if (modelsChanged) saveModels(m);
+
+  if (patch.enabled !== undefined || patch.batchSize !== undefined || patch.dailyLimit !== undefined) {
+    const cur = getAiGlobals();
+    const next: StoredGlobals = {
+      enabled: patch.enabled === undefined ? cur.enabled : Boolean(patch.enabled),
+      batchSize: patch.batchSize === undefined ? cur.batchSize : Math.round(clampNum(patch.batchSize, cur.batchSize, 1, 20)),
+      dailyLimit: patch.dailyLimit === undefined ? cur.dailyLimit : Math.round(clampNum(patch.dailyLimit, cur.dailyLimit, 0, 1_000_000)),
+    };
+    // 旧版的连接参数原样留在 settings.ai 里（已经迁移进 ai_models，不再读取）
+    setSetting("ai", { ...(storedAiRaw() ?? {}), ...next });
+  }
   return aiSettingsView();
 }
 
-/** AI 设置里用的是 DeepSeek 时，联网搜索与正文兜底可以复用这个密钥。 */
+/**
+ * 「DeepSeek 联网搜索」和正文兜底复用 AI 设置里的 DeepSeek 密钥：
+ * 已启用的模型配置里，接口地址是 DeepSeek 官方且填了密钥的都行。优先研判场景里排在前面的（主模型优先），
+ * 其次报告场景的，最后按模型列表的顺序。
+ */
 export function deepseekKeyFromAi(): string {
-  const s = getAiSettings();
-  try {
-    return /(^|\.)deepseek\.com$/i.test(new URL(s.baseUrl).hostname) ? s.apiKey : "";
-  } catch {
-    return "";
+  const m = storedModels();
+  const byId = new Map(m.profiles.map((p) => [p.id, p]));
+  for (const id of new Set([...m.scenes.sentiment, ...m.scenes.report, ...m.profiles.map((p) => p.id)])) {
+    const p = byId.get(id);
+    if (!p || !p.enabled || !isDeepseekUrl(p.baseUrl)) continue;
+    const key = decryptOrEmpty(p.apiKeyEnc);
+    if (key) return key;
   }
+  return "";
 }
 
 /* ------------------------------------------------------------------ *

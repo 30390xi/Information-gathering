@@ -499,7 +499,10 @@ export type OverviewResponse = {
   latestNegative: MentionView[];
   health: {
     aiReady: boolean;
+    /** 舆情研判的主模型（配置名称） */
     aiModel: string | null;
+    /** 主模型冷却中、正由备用模型研判时的说明 */
+    aiDegraded: string | null;
     failingSources: { id: string; name: string; error: string | null }[];
     collector: { lastSeenAt: string | null };
     scheduler: boolean;
@@ -607,7 +610,22 @@ export const AI_PRESETS: Record<string, { label: string; baseUrl: string; model:
   },
 };
 
-export type AiSettingsView = {
+/* ------------------------------------------------------------------ *
+ * AI 模型：多套模型配置，按场景指定主模型与备用模型
+ * ------------------------------------------------------------------ */
+
+/** sentiment 舆情研判（批量打分，通常配便宜、快的模型）；report 简报与日报 / 周报 / 月报 / 专报撰写（没单独指定时跟随研判） */
+export type AiScene = "sentiment" | "report";
+export const AI_SCENES: AiScene[] = ["sentiment", "report"];
+export const AI_SCENE_TEXT: Record<AiScene, string> = { sentiment: "舆情研判", report: "简报 / 报告撰写" };
+export const AI_MAX_PROFILES = 20;
+/** 每个场景最多排几套模型：1 个主模型 + 5 个备用 */
+export const AI_MAX_CHAIN = 6;
+
+/** 一套模型配置（接口只返回打码后的密钥） */
+export type AiProfileView = {
+  id: string;
+  name: string;
   enabled: boolean;
   preset: string;
   baseUrl: string;
@@ -618,11 +636,42 @@ export type AiSettingsView = {
   extraBody: string;
   temperature: number;
   timeoutSec: number;
+  /** 地址、模型都填了且有密钥（本地模型可以不填密钥）；停用的也照样判断 */
+  complete: boolean;
+  /** 接口地址是 DeepSeek 官方的（密钥可以复用于联网搜索、正文兜底） */
+  deepseek: boolean;
+};
+
+/** 一套模型的运行状态（内存里，重启清零）：连续失败几次、冷却到什么时候 */
+export type AiProfileHealth = {
+  id: string;
+  failures: number;
+  coolingUntil: string | null;
+  lastError: string | null;
+  lastErrorAt: string | null;
+  lastOkAt: string | null;
+};
+
+export type AiSettingsView = {
+  /** AI 总开关（研判、简报、报告都受它控制） */
+  enabled: boolean;
   batchSize: number;
   dailyLimit: number;
   usedToday: number;
+  /** 舆情研判至少有一套可用的模型，且总开关打开 */
   ready: boolean;
+  profiles: AiProfileView[];
+  /** 各场景排好的模型 id，第一个是主模型、后面按顺序是备用；report 为空表示跟随舆情研判 */
+  scenes: Record<AiScene, string[]>;
+  health: AiProfileHealth[];
+  /** 有可以复用的 DeepSeek 密钥（联网搜索、正文兜底） */
+  hasDeepseekKey: boolean;
 };
+
+/** 新增、修改、复制、删除模型配置后的返回：最新设置，涉及的模型 id，删除时从哪些场景里移除了它 */
+export type AiProfileMutation = { ai: AiSettingsView; profileId: string | null; removedFrom: AiScene[] };
+
+export type AiTestResult = { ok: boolean; model: string; ms: number; reply: string; profileName: string };
 
 export type CollectSettings = {
   /** 新建项目的默认采集间隔（小时） */
@@ -806,11 +855,11 @@ export type BriefChannelView = {
  * AI 消耗与成本
  * ------------------------------------------------------------------ */
 
-/** sentiment 舆情研判、brief 简报撰写、test 测试连接按 Token 计费；search 联网搜索、fetch 正文兜底（DeepSeek）按次计费 */
+/** sentiment 舆情研判、brief 简报与报告撰写、test 测试连接按 Token 计费；search 联网搜索、fetch 正文兜底（DeepSeek）按次计费 */
 export type AiUsagePurpose = "sentiment" | "brief" | "test" | "search" | "fetch";
 export const AI_PURPOSE_TEXT: Record<AiUsagePurpose, string> = {
   sentiment: "舆情研判",
-  brief: "简报撰写",
+  brief: "简报 / 报告撰写",
   test: "测试连接",
   search: "联网搜索",
   fetch: "正文兜底",

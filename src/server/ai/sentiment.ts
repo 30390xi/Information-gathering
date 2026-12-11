@@ -4,14 +4,14 @@
  *
  * 队列就是 mentions 表里 ai_status = 'pending' 的行：重启后接着做；失败按 1/5/15/60 分钟重试。
  * 新闻类内容会先等正文抓取（最多 20 分钟），拿到正文再判，准确得多。
+ * 用「舆情研判」场景的模型：主模型失败自动换备用（见 router.ts），结论里记的是实际完成研判的模型。
  * 人工校正过的结论会作为示例带进提示词，越用越贴合口径。
  * 项目可以替换默认的研判角色、写补充研判口径（项目设置 →「AI 研判口径」），都留空时提示词与以前一样。
  * 每次调用的 Token 用量记进 ai_usage（设置页的「AI 消耗与成本」）。
  */
 import { all, get, nowIso, parseJson, run } from "../db.ts";
-import { aiReady, aiUsedToday, getAiSettings, type AiSettings } from "../settings.ts";
-import { chatCompletion, usageOfError } from "./client.ts";
-import { recordAiUsage, type TokenUsage } from "./usage.ts";
+import { aiBlockedText, aiReady, aiUsedToday, getAiGlobals } from "../settings.ts";
+import { chatCompletionFor, transportFromCaller, type LegacyAiCaller } from "./router.ts";
 import { getProject, type ProjectRow } from "../collect/projects.ts";
 import { entryHighlightWords, isExpression, queriesFromKeywords } from "../collect/matcher.ts";
 import { compileTerm, makeSnippet, type CompiledTerm } from "../lib/text.ts";
@@ -42,7 +42,7 @@ export type Verdict = {
   reason: string;
 };
 
-export type AiCaller = (prompts: { system: string; user: string }, s: AiSettings) => Promise<{ content: string; model: string; usage?: TokenUsage | null }>;
+export type AiCaller = LegacyAiCaller;
 let caller: AiCaller | null = null;
 /** 测试用：替换真实的模型调用 */
 export function setAiCallerForTest(fn: AiCaller | null): void {
@@ -304,23 +304,24 @@ function scheduleRetry(row: Pick<PendingRow, "id" | "ai_attempts">, error: strin
   run("UPDATE mentions SET ai_attempts = ?, ai_error = ?, ai_next_at = ? WHERE id = ?", attempts, error.slice(0, 300), next, row.id);
 }
 
-async function callModel(system: string, user: string, s: AiSettings, count: number): Promise<{ content: string; model: string; usage?: TokenUsage | null }> {
-  if (caller) return caller({ system, user }, s);
-  // 每条结论约 150–200 个 token，按批量留足余量（有的模型不接受过大的 max_tokens）
-  const r = await chatCompletion(s, { system, user }, { maxTokens: 300 + 260 * count });
-  return { content: r.content, model: r.model, usage: r.usage };
-}
-
-async function analyzeBatch(project: ProjectRow, rows: PendingRow[], s: AiSettings): Promise<void> {
+/** 研判一批；返回 false 表示这批所有模型都失败了（接口多半不通，本轮后面的批次先不试，免得一批批等超时） */
+async function analyzeBatch(project: ProjectRow, rows: PendingRow[]): Promise<boolean> {
   const system = buildSystemPrompt(project, examplesFor(project.id));
   const user = buildUserPayload(rows, projectTerms(project));
-  let called = false;
   try {
-    const { content, model, usage } = await callModel(system, user, s, rows.length);
-    called = true;
-    // 用量按设置里的模型名记（单价按它查）；拿到了回复就算成功调用，后面解析失败也已经计费
-    recordAiUsage({ purpose: "sentiment", model: s.model, usage, items: rows.length, ok: true });
-    const verdicts = parseVerdicts(content, rows.map((_, i) => i));
+    const { value: verdicts, model } = await chatCompletionFor(
+      "sentiment",
+      { system, user },
+      {
+        purpose: "sentiment",
+        items: rows.length,
+        // 每条结论约 150–200 个 token，按批量留足余量（有的模型不接受过大的 max_tokens）
+        maxTokens: 300 + 260 * rows.length,
+        parse: (content) => parseVerdicts(content, rows.map((_, i) => i)),
+        transport: caller ? transportFromCaller(caller) : undefined,
+        label: `（项目「${project.name}」）`,
+      },
+    );
     const now = nowIso();
     rows.forEach((row, index) => {
       const v = verdicts.get(index);
@@ -334,11 +335,12 @@ async function analyzeBatch(project: ProjectRow, rows: PendingRow[], s: AiSettin
         v.relevant ? 1 : 0, v.score, v.category, v.risk, v.publisher, v.summary || null, v.reason || null, model, now, now, row.id,
       );
     });
+    return true;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (!called) recordAiUsage({ purpose: "sentiment", model: s.model, usage: usageOfError(err), items: rows.length, ok: false });
     console.error(`[ai] 项目「${project.name}」研判失败：${msg}`);
     for (const row of rows) scheduleRetry(row, msg);
+    return false;
   }
 }
 
@@ -355,9 +357,9 @@ export async function drainAiQueue(opts: { maxRows?: number } = {}): Promise<num
   if (draining) return 0;
   draining = true;
   try {
-    const s = getAiSettings();
-    if (!caller && !aiReady(s)) {
-      lastBlockReason = s.enabled ? "AI 未配置（系统设置 → AI 模型）" : "AI 研判已关闭";
+    const s = getAiGlobals();
+    if (!caller && !aiReady("sentiment")) {
+      lastBlockReason = aiBlockedText("sentiment");
       return 0;
     }
     const budget = s.dailyLimit - aiUsedToday();
@@ -387,7 +389,10 @@ export async function drainAiQueue(opts: { maxRows?: number } = {}): Promise<num
         for (const r of list) run("UPDATE mentions SET ai_status = 'skipped', ai_next_at = NULL, updated_at = ? WHERE id = ?", nowIso(), r.id);
         continue;
       }
-      for (let i = 0; i < list.length; i += s.batchSize) await analyzeBatch(project, list.slice(i, i + s.batchSize), s);
+      for (let i = 0; i < list.length; i += s.batchSize) {
+        // 主备模型都失败了：剩下的留到下一轮（30 秒后），返回 0 也不再连续触发
+        if (!(await analyzeBatch(project, list.slice(i, i + s.batchSize)))) return 0;
+      }
     }
     return rows.length;
   } finally {
@@ -474,10 +479,9 @@ export function reanalyzeEstimate(projectId: number, now = Date.now()): Reanalyz
     projectId,
     cuts[cuts.length - 1]!,
   );
-  const s = getAiSettings();
   return {
     windows: REANALYZE_WINDOWS.map((days, i) => ({ days, count: Number(row?.[`d${i}`] ?? 0) })),
-    remainingToday: aiReady(s) ? Math.max(0, s.dailyLimit - aiUsedToday()) : null,
+    remainingToday: aiReady("sentiment") ? Math.max(0, getAiGlobals().dailyLimit - aiUsedToday()) : null,
   };
 }
 
