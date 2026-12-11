@@ -29,7 +29,7 @@ process.env.ENABLE_SCHEDULER = "false";
 process.env.COLLECTOR_CACHE_DIR = join(work, "cache");
 process.env.COLLECTOR_NODE_MIRROR ||= "https://nodejs.org/dist";
 
-const { migrate } = await import("../../src/server/db.ts");
+const { closeDb, migrate } = await import("../../src/server/db.ts");
 const { seedSources } = await import("../../src/server/collect/sources.ts");
 const { createApp } = await import("../../src/server/app.ts");
 const { ensurePackages, packageState } = await import("../../src/server/collector/package.ts");
@@ -238,7 +238,13 @@ try {
   })();
   if (log) console.log(`\n采集器日志：\n${log}`);
   server.close();
-  rmSync(work, { recursive: true, force: true });
+  // 收尾：先关数据库（Windows 上开着的文件删不掉）；清理失败不算测试失败
+  closeDb();
+  try {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  } catch (err) {
+    console.log(`  临时目录没删掉（不影响结果）：${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 console.log(failed ? "\n有步骤没通过" : "\n全部通过");
 process.exit(failed ? 1 : 0);
