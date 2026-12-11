@@ -15,7 +15,7 @@ import { http as baseHttp, throttled } from "./search/index.ts";
 import { finishRun, kickWorkers, processItems, startRun } from "./runner.ts";
 import { getTibetSettings } from "../tibet/settings.ts";
 import type { RawItem } from "./types.ts";
-import type { RunTask } from "../../shared/types.ts";
+import type { MediaLevel, RunTask } from "../../shared/types.ts";
 
 const DAY = 86_400_000;
 
@@ -65,6 +65,39 @@ export function weiboAccountsOf(cfg: WeiboUserConfig): WeiboAccountRef[] {
     for (const m of getTibetSettings().media) {
       if (!m.enabled) continue;
       for (const a of m.accounts) if (a.platform === "weibo" && a.uid) map.set(a.uid, { uid: a.uid, name: a.name || m.name });
+    }
+  }
+  return [...map.values()];
+}
+
+export type DouyinAccountMode = "search" | "traverse";
+export type DouyinAccountRef = { uid: string; name: string; mediaName: string; level: MediaLevel; mode: DouyinAccountMode };
+export type DouyinUserConfig = { fromMedia?: boolean; accounts?: { uid: string; name: string }[]; keywords?: string[] };
+
+const DEFAULT_DOUYIN_SEARCH_KEYWORDS = ["西藏", "拉萨", "林芝", "日喀则", "昌都", "山南", "那曲", "阿里", "布达拉宫", "珠峰", "纳木错", "羊卓雍措"];
+const TIBET_NAME_RE = /西藏|拉萨|日喀则|昌都|林芝|山南|那曲|阿里|珠峰|布达拉/;
+
+function douyinModeOf(name: string, mediaName: string, level: MediaLevel): DouyinAccountMode {
+  if (level === "regional" || level === "gov" || TIBET_NAME_RE.test(name) || TIBET_NAME_RE.test(mediaName)) return "traverse";
+  return "search";
+}
+
+/** 这个源要读的抖音账号：自己填的 + 官方媒体库里填了 sec_uid 的 */
+export function douyinAccountsOf(cfg: DouyinUserConfig): DouyinAccountRef[] {
+  const map = new Map<string, DouyinAccountRef>();
+  for (const a of cfg.accounts ?? []) {
+    const name = a.name || a.uid;
+    map.set(a.uid, { uid: a.uid, name, mediaName: name, level: "other", mode: douyinModeOf(name, name, "other") });
+  }
+  if (cfg.fromMedia !== false) {
+    for (const m of getTibetSettings().media) {
+      if (!m.enabled) continue;
+      for (const a of m.accounts) {
+        if (a.platform === "douyin" && a.uid) {
+          const name = a.name || m.name;
+          map.set(a.uid, { uid: a.uid, name, mediaName: m.name, level: m.level, mode: douyinModeOf(name, m.name, m.level) });
+        }
+      }
     }
   }
   return [...map.values()];
@@ -176,6 +209,7 @@ export function monthWindows(startDay: string, endDay: string): { start: string;
 
 function unitsOf(source: SourceRow, startDay: string, endDay: string): number {
   if (source.type === "paper") return Math.round((Date.parse(`${endDay}T00:00:00Z`) - Date.parse(`${startDay}T00:00:00Z`)) / DAY) + 1;
+  if (source.type === "douyin_user") return Math.max(douyinAccountsOf(source.config as unknown as DouyinUserConfig).length, 1);
   const cfg = source.config as unknown as WeiboUserConfig;
   return monthWindows(startDay, endDay).length * Math.max(weiboAccountsOf(cfg).length, 1) * Math.max(cfg.keywords?.length ?? 1, 1);
 }
@@ -183,7 +217,7 @@ function unitsOf(source: SourceRow, startDay: string, endDay: string): number {
 export function createBackfill(sourceId: string, startDay: unknown, endDay: unknown, now = new Date()): BackfillView {
   const source = getSource(sourceId);
   if (!source) throw new Error("信息源不存在");
-  if (source.type !== "paper" && source.type !== "weibo_user") throw new Error("只有数字报、微博账号这两类信息源能补采历史");
+  if (source.type !== "paper" && source.type !== "weibo_user" && source.type !== "douyin_user") throw new Error("只有数字报、微博账号、抖音账号这三类信息源能补采历史");
   if (!isDayStr(startDay) || !isDayStr(endDay)) throw new Error("日期格式应为 YYYY-MM-DD");
   if (startDay > endDay) throw new Error("开始日期不能晚于结束日期");
   const today = beijingDay(now);
@@ -193,13 +227,16 @@ export function createBackfill(sourceId: string, startDay: unknown, endDay: unkn
     if (!getCookieHeader("weibo")) throw new Error("未配置微博 Cookie（在「系统设置 → 平台账号」粘贴）");
     if (!weiboAccountsOf(source.config as unknown as WeiboUserConfig).length) throw new Error("这个信息源还没有可读取的微博账号（需要填 uid）");
   }
+  if (source.type === "douyin_user") {
+    if (!douyinAccountsOf(source.config as unknown as DouyinUserConfig).length) throw new Error("这个信息源还没有可读取的抖音账号（在「西藏专项设置 → 官方媒体」填上抖音 sec_uid）");
+  }
   if (get("SELECT 1 FROM backfills WHERE source_id = ? AND status IN ('queued', 'running')", sourceId)) throw new Error("这个信息源已经有一个补采任务在排队或进行中");
   const t = nowIso();
   const r = run(
     "INSERT INTO backfills (source_id, start_day, end_day, status, total, created_at, updated_at) VALUES (?, ?, ?, 'queued', ?, ?, ?)",
     sourceId, startDay, end, unitsOf(source, startDay, end), t, t,
   );
-  kickBackfills();
+  if (source.type !== "douyin_user") kickBackfills();
   return getBackfill(r.lastInsertRowid)!;
 }
 
@@ -219,13 +256,119 @@ export function resumeBackfill(id: number): BackfillView {
     if (!getCookieHeader("weibo")) throw new Error("未配置微博 Cookie（在「系统设置 → 平台账号」粘贴）");
     if (!weiboAccountsOf(source.config as unknown as WeiboUserConfig).length) throw new Error("这个信息源还没有可读取的微博账号（需要填 uid）");
   }
+  if (source.type === "douyin_user") {
+    if (!douyinAccountsOf(source.config as unknown as DouyinUserConfig).length) throw new Error("这个信息源还没有可读取的抖音账号（需要填 sec_uid）");
+  }
   if (get("SELECT 1 FROM backfills WHERE source_id = ? AND status IN ('queued', 'running') AND id != ?", job.sourceId, id)) {
     throw new Error("这个信息源已经有一个补采任务在排队或进行中");
   }
   const total = Math.max(job.done, unitsOf(source, job.startDay, job.endDay));
   run("UPDATE backfills SET status = 'queued', error = NULL, finished_at = NULL, total = ?, updated_at = ? WHERE id = ?", total, nowIso(), id);
-  kickBackfills();
+  if (source.type !== "douyin_user") kickBackfills();
   return getBackfill(id)!;
+}
+
+export type CollectorBackfillTask = {
+  id: number;
+  sourceId: string;
+  sourceName: string;
+  startDay: string;
+  endDay: string;
+  status: BackfillView["status"];
+  done: number;
+  total: number;
+  cursor: string | null;
+  keywords: string[];
+  accounts: DouyinAccountRef[];
+};
+
+/** 本机采集器拉取待执行的抖音官方账号历史补采任务 */
+export function listCollectorBackfills(): CollectorBackfillTask[] {
+  const rows = all<BackfillRow>(
+    `${SELECT} WHERE b.status IN ('queued', 'running') AND s.type = 'douyin_user' ORDER BY b.id`,
+  );
+  const out: CollectorBackfillTask[] = [];
+  for (const r of rows) {
+    const source = getSource(r.source_id);
+    if (!source || source.type !== "douyin_user") continue;
+    const cfg = source.config as unknown as DouyinUserConfig;
+    const accounts = douyinAccountsOf(cfg);
+    const keywords = cfg.keywords?.length ? cfg.keywords : DEFAULT_DOUYIN_SEARCH_KEYWORDS;
+    out.push({
+      id: r.id,
+      sourceId: r.source_id,
+      sourceName: r.source_name ?? source.name,
+      startDay: r.start_day,
+      endDay: r.end_day,
+      status: toView(r).status,
+      done: r.done,
+      total: Math.max(r.total, accounts.length),
+      cursor: r.cursor,
+      keywords,
+      accounts,
+    });
+  }
+  return out;
+}
+
+/** 本机采集器逐账号回传抖音主页补采数据与进度 */
+export function reportCollectorBackfill(
+  id: number,
+  input: {
+    items?: RawItem[];
+    cursor?: string | null;
+    accountName?: string | null;
+    advance?: boolean;
+    finished?: boolean;
+    failed?: boolean;
+    error?: string | null;
+  },
+): { ok: boolean; status: string; fetched: number; inserted: number; matched: number; done: number; total: number } {
+  const job = getBackfill(id);
+  if (!job) throw new Error("补采任务不存在");
+  if (job.status === "cancelled" || job.status === "done") {
+    return { ok: false, status: job.status, fetched: 0, inserted: 0, matched: 0, done: job.done, total: job.total };
+  }
+  const source = getSource(job.sourceId);
+  if (!source || source.type !== "douyin_user") throw new Error("信息源不存在或不是抖音账号源");
+
+  if (job.status === "queued") {
+    run("UPDATE backfills SET status = 'running', updated_at = ? WHERE id = ?", nowIso(), id);
+  }
+
+  let fetched = 0;
+  let inserted = 0;
+  let matched = 0;
+  if (input.items?.length) {
+    const r = processItems(input.items, source, { via: "feed", query: input.accountName ?? null, originProjectId: null, runId: null });
+    fetched = input.items.length;
+    inserted = r.inserted;
+    matched = r.matched;
+    kickWorkers();
+  }
+
+  const cursor = input.cursor ?? input.accountName ?? job.cursor ?? "";
+  if (input.advance !== false && !input.failed) {
+    progress(id, { fetched, inserted, matched }, cursor);
+  } else if (fetched > 0) {
+    run(
+      "UPDATE backfills SET fetched = fetched + ?, inserted = inserted + ?, matched = matched + ?, updated_at = ? WHERE id = ?",
+      fetched, inserted, matched, nowIso(), id,
+    );
+  }
+
+  const latest = getBackfill(id)!;
+  if (input.failed) {
+    const msg = (input.error || "本机采集器采集失败").slice(0, 300);
+    run("UPDATE backfills SET status = 'failed', error = ?, finished_at = ?, updated_at = ? WHERE id = ?", msg, nowIso(), nowIso(), id);
+    return { ok: true, status: "failed", fetched, inserted, matched, done: latest.done, total: latest.total };
+  }
+  if (input.finished || latest.done >= latest.total) {
+    run("UPDATE backfills SET status = 'done', error = ?, finished_at = ?, updated_at = ? WHERE id = ? AND status = 'running'", input.error ?? null, nowIso(), nowIso(), id);
+    recordSourceResult(source.id, "ok", null, latest.fetched);
+    return { ok: true, status: "done", fetched, inserted, matched, done: latest.done, total: latest.total };
+  }
+  return { ok: true, status: "running", fetched, inserted, matched, done: latest.done, total: latest.total };
 }
 
 /** 删除补采记录（不影响已采集入库的数据；运行中/排队中的需先取消） */
@@ -352,7 +495,7 @@ export function kickBackfills(): void {
   void (async () => {
     try {
       for (;;) {
-        const next = get<BackfillRow>(`${SELECT} WHERE b.status IN ('queued', 'running') ORDER BY b.id LIMIT 1`);
+        const next = get<BackfillRow>(`${SELECT} WHERE b.status IN ('queued', 'running') AND (s.type IS NULL OR s.type != 'douyin_user') ORDER BY b.id LIMIT 1`);
         if (!next) break;
         await runJob(toView(next));
       }

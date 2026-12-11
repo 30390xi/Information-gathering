@@ -3,7 +3,7 @@
  */
 import { useId, useState, type ClipboardEvent } from "react";
 import { ExternalLink, Plus, Trash2 } from "lucide-react";
-import { weiboUidOf } from "../../../shared/types.ts";
+import { douyinSecUidOf, weiboUidOf } from "../../../shared/types.ts";
 import { ACCOUNT_NAME_MAX, duplicateUidOf, newWeiboRow, parsePastedWeibo, weiboAccountsOfRows, weiboRowsOf, type WeiboAccount, type WeiboRow } from "../lib/mediaAccounts.ts";
 import { Button } from "../ui.tsx";
 
@@ -33,6 +33,45 @@ export function WeiboUidInput({ value, onChange, label }: { value: string; onCha
         />
         {value ? (
           <a href={`https://weibo.com/u/${value}`} target="_blank" rel="noreferrer noopener" title="打开微博主页核对" aria-label={`打开${label}对应的微博主页`} className="shrink-0 rounded p-1.5 text-ink-3 hover:bg-sunken hover:text-ink">
+            <ExternalLink className="size-3.5" aria-hidden />
+          </a>
+        ) : null}
+      </div>
+      {note && (
+        <span id={noteId} className="mt-0.5 block text-[12px] text-high">
+          {note}
+        </span>
+      )}
+    </>
+  );
+}
+
+/** 抖音 sec_uid 输入框：可直接粘贴主页链接（douyin.com/user/MS4w...）或 sec_uid */
+export function DouyinUidInput({ value, onChange, label }: { value: string; onChange: (uid: string) => void; label: string }) {
+  const [note, setNote] = useState("");
+  const noteId = useId();
+  return (
+    <>
+      <div className="flex items-center gap-1">
+        <input
+          className="field tnum !h-8 !py-0"
+          value={value}
+          aria-label={label}
+          aria-describedby={note ? noteId : undefined}
+          placeholder="sec_uid 或抖音主页链接"
+          onChange={(e) => {
+            const text = e.target.value;
+            const uid = douyinSecUidOf(text);
+            if (text.trim() && !uid) {
+              setNote("看不出 sec_uid：要填 douyin.com/user/ 后面 MS4w 开头那串字符，或直接粘贴主页链接");
+              return;
+            }
+            setNote("");
+            onChange(uid);
+          }}
+        />
+        {value ? (
+          <a href={`https://www.douyin.com/user/${value}`} target="_blank" rel="noreferrer noopener" title="打开抖音主页核对" aria-label={`打开${label}对应的抖音主页`} className="shrink-0 rounded p-1.5 text-ink-3 hover:bg-sunken hover:text-ink">
             <ExternalLink className="size-3.5" aria-hidden />
           </a>
         ) : null}

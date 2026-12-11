@@ -77,7 +77,7 @@ import type { SourceRow } from "../collect/sources.ts";
 import { mentionsXlsx } from "../report/exports.ts";
 import { cleanPaperBase, paperLayoutUrl, parsePaperLayout, type PaperConfig } from "../collect/paper.ts";
 import { fetchWeiboUser, type WeiboUserConfig } from "../collect/search/weibo-user.ts";
-import { weiboAccountsOf } from "../collect/official.ts";
+import { douyinAccountsOf, weiboAccountsOf, type DouyinUserConfig } from "../collect/official.ts";
 import { beijingDay } from "../collect/projects.ts";
 
 async function body(c: Context): Promise<Record<string, unknown>> {
@@ -168,6 +168,10 @@ async function testSource(raw: Record<string, unknown>): Promise<{ ok: boolean; 
       const account = weiboAccountsOf(cfg)[0];
       if (!account) throw new Error("还没有可读取的微博账号（需要填 uid）");
       items = await fetchWeiboUser(throttled("weibo.com", 2_000), getCookieHeader("weibo"), account, { start: new Date(Date.now() - 30 * 86_400_000), end: new Date(), q: cfg.keywords?.[0] ?? null });
+    } else if (row.type === "douyin_user") {
+      const accounts = douyinAccountsOf(row.config as unknown as DouyinUserConfig);
+      if (!accounts.length) throw new Error("还没有可读取的抖音账号（在「西藏专项设置 → 官方媒体」填上抖音 sec_uid）");
+      return { ok: true, items: [], error: `已就绪（${accounts.length} 个抖音账号）：请在「数据工具 → 补采历史」发起任务，并运行本机采集器 node scripts/local-collector.mjs backfill`, ms: Date.now() - t0 };
     } else if (sourceMode(row.type) === "search") {
       const query = typeof raw.query === "string" && raw.query.trim() ? raw.query.trim() : "";
       if (!query) throw new Error("请填写一个用来试抓的搜索词");

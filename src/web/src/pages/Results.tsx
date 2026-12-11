@@ -466,6 +466,7 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
           <Pagination
             page={list.data.page}
             pageSize={pageSize}
+            pageSizes={[10, 20, 50, 100, 500, 1000]}
             total={list.data.total}
             onPage={setPage}
             onPageSize={(n) => {

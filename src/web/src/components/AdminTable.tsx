@@ -90,13 +90,27 @@ export function useSelection(pageIds: number[]) {
   return { selected, ids, allOnPage, someOnPage, toggle, toggleAll, clear };
 }
 
-export function Pagination({ page, pageSize, total, onPage, onPageSize }: { page: number; pageSize: number; total: number; onPage: (p: number) => void; onPageSize: (n: number) => void }) {
+export function Pagination({
+  page,
+  pageSize,
+  total,
+  onPage,
+  onPageSize,
+  pageSizes = [10, 20, 50, 100],
+}: {
+  page: number;
+  pageSize: number;
+  total: number;
+  onPage: (p: number) => void;
+  onPageSize: (n: number) => void;
+  pageSizes?: number[];
+}) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   return (
     <div className="flex flex-wrap items-center justify-end gap-3 px-4 py-2.5 text-[13px] text-ink-2">
       <span className="tnum">共 {total} 条</span>
       <select aria-label="每页条数" className="field !w-auto !py-1 text-[13px]" value={pageSize} onChange={(e) => onPageSize(Number(e.target.value))}>
-        {[10, 20, 50, 100].map((n) => (
+        {pageSizes.map((n) => (
           <option key={n} value={n}>
             {n} 条/页
           </option>

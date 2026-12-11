@@ -486,7 +486,12 @@ export function requeueMentions(where: { mentionId?: number; ids?: number[]; pro
   if (where.onlyFailed) clauses.push("ai_status IN ('failed', 'skipped')");
   if (clauses.length < 2) return 0;
   const r = run(
-    `UPDATE mentions SET ai_status = 'pending', ai_attempts = 0, ai_next_at = NULL, ai_error = NULL, updated_at = ? WHERE ${clauses.join(" AND ")}`,
+    `UPDATE mentions
+     SET ai_status = 'pending', ai_attempts = 0, ai_next_at = NULL, ai_error = NULL,
+         relevant = NULL, sentiment = NULL, category = NULL, risk = NULL, publisher = NULL,
+         ai_summary = NULL, ai_reason = NULL, ai_model = NULL, ai_at = NULL,
+         updated_at = ?
+     WHERE ${clauses.join(" AND ")}`,
     nowIso(),
     ...params,
   );

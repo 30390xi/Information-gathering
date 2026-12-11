@@ -7,6 +7,7 @@ import { DEFAULT_MEDIA } from "./media.ts";
 import { DEFAULT_RULES } from "./metrics.ts";
 import {
   REGIONS,
+  douyinSecUidOf,
   isMediaLevel,
   isPlatform,
   weiboUidOf,
@@ -128,8 +129,9 @@ export function cleanMediaList(raw: unknown): MediaEntry[] {
       if (!a || typeof a !== "object") continue;
       const x = a as Record<string, unknown>;
       const n = str(x.name, "", 40);
-      const uid = weiboUidOf(typeof x.uid === "number" ? String(x.uid) : str(x.uid, "", 200));
       if (!n || !isPlatform(x.platform)) continue;
+      const rawUid = typeof x.uid === "number" ? String(x.uid) : str(x.uid, "", 240);
+      const uid = x.platform === "weibo" ? weiboUidOf(rawUid) : x.platform === "douyin" ? douyinSecUidOf(rawUid) : "";
       const same = accounts.find((y) => y.platform === x.platform && y.name === n);
       if (same) {
         if (uid && !same.uid) same.uid = uid;
@@ -165,6 +167,32 @@ export function getTibetSettings(): TibetSettings {
     media = raw.media ? cleanMediaList(raw.media) : DEFAULT_MEDIA;
   } catch {
     media = DEFAULT_MEDIA;
+  }
+  // 老库升级：若尚未预填过默认官媒抖音 sec_uid，给已有同名媒体补上默认抖音账号（不覆盖任何已有配置）
+  if (raw.media && !getSetting<boolean>("seeded_douyin_media_uids", false)) {
+    const hasAnyDouyinUid = media.some((m) => m.accounts.some((a) => a.platform === "douyin" && a.uid));
+    if (!hasAnyDouyinUid) {
+      const defMap = new Map(DEFAULT_MEDIA.map((d) => [d.name, d.accounts.filter((a) => a.platform === "douyin" && a.uid)]));
+      let changed = false;
+      for (const m of media) {
+        const defaults = defMap.get(m.name);
+        if (!defaults?.length) continue;
+        for (const da of defaults) {
+          const same = m.accounts.find((x) => x.platform === "douyin" && x.name === da.name);
+          if (same) {
+            if (!same.uid) {
+              same.uid = da.uid;
+              changed = true;
+            }
+          } else {
+            m.accounts.push({ ...da });
+            changed = true;
+          }
+        }
+      }
+      if (changed) setSetting("tibet", { ...raw, media });
+    }
+    setSetting("seeded_douyin_media_uids", true);
   }
   s.settings = { rules: cleanRules(raw.rules), report: cleanReport(raw.report), media, regionTerms: cleanRegionTerms(raw.regionTerms) };
   return s.settings;

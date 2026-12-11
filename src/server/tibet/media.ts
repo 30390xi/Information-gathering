@@ -8,24 +8,69 @@
  * 媒体库可以在「西藏专项设置 → 官方媒体」里增删改；微博账号填上 uid 后可以按账号补采历史发文。
  */
 import { domainMatches, hostOf, normText } from "../lib/text.ts";
-import type { MediaEntry, MediaLevel } from "../../shared/types.ts";
+import type { MediaAccount, MediaEntry, MediaLevel } from "../../shared/types.ts";
 
-const m = (name: string, level: MediaLevel, aliases: string[], domains: string[] = []): MediaEntry => ({ name, level, aliases, domains, accounts: [], enabled: true });
+const m = (name: string, level: MediaLevel, aliases: string[], domains: string[] = [], accounts: MediaAccount[] = []): MediaEntry => ({ name, level, aliases, domains, accounts, enabled: true });
 
 /** 默认媒体库：需求点名的六家放在最前面，其后是常见的中央媒体、区内媒体和政务新媒体 */
 export const DEFAULT_MEDIA: MediaEntry[] = [
-  m("新华社", "central", ["新华社", "新华网", "新华视点", "新华每日电讯", "新华社客户端", "新华社西藏分社", "新华社新媒体", "新华国际", "新华全媒头条", "新华社记者"], ["news.cn", "xinhuanet.com", "xinhuanet.cn", "xinhua.org"]),
-  m("人民日报", "central", ["人民日报", "人民网", "人民日报客户端", "人民日报海外版", "人民日报评论", "人民视频", "侠客岛", "人民网西藏频道", "人民网评", "人民日报新媒体"], ["people.com.cn", "people.cn", "peopleapp.com"]),
+  m(
+    "新华社",
+    "central",
+    ["新华社", "新华网", "新华视点", "新华每日电讯", "新华社客户端", "新华社西藏分社", "新华社新媒体", "新华国际", "新华全媒头条", "新华社记者"],
+    ["news.cn", "xinhuanet.com", "xinhuanet.cn", "xinhua.org"],
+    [
+      { platform: "douyin", name: "新华社", uid: "MS4wLjABAAAAxA44mxJVod_Aq5wc0cZrbZHJ2S_DnoJctGpb_mOvsxs" },
+    ],
+  ),
+  m(
+    "人民日报",
+    "central",
+    ["人民日报", "人民网", "人民日报客户端", "人民日报海外版", "人民日报评论", "人民视频", "侠客岛", "人民网西藏频道", "人民网评", "人民日报新媒体"],
+    ["people.com.cn", "people.cn", "peopleapp.com"],
+    [{ platform: "douyin", name: "人民日报", uid: "MS4wLjABAAAA8U_l6rBzmy7bcy6xOJel4v0RzoR_wfAubGPeJimN__4" }],
+  ),
   m(
     "中央广播电视总台",
     "central",
     ["中央广播电视总台", "央视新闻", "央视网", "CCTV", "央视频", "新闻联播", "央视财经", "央视新闻客户端", "中国之声", "央广网", "央广新闻", "国际在线", "CGTN", "中央电视台", "中央人民广播电台", "CCTV-1", "CCTV-4", "CCTV-13", "央视一套", "焦点访谈", "新闻1+1", "国家宝藏"],
     ["cctv.com", "cctv.cn", "cnr.cn", "cri.cn", "cgtn.com", "yangshipin.cn"],
+    [
+      { platform: "douyin", name: "央视新闻", uid: "MS4wLjABAAAAgq8cb7cn9ByhZbmx-XQDdRTvFzmJeBBXOUO4QflP96M" },
+      { platform: "douyin", name: "央视网文旅", uid: "MS4wLjABAAAAOBGIKj74NB6N-Zxca8Cm5FMS2ee3AOhv-qIURi-3xk8" },
+    ],
   ),
-  m("经济日报", "central", ["经济日报", "中国经济网", "经济日报客户端", "经济日报新闻客户端"], ["ce.cn", "paper.ce.cn", "jingji.com.cn"]),
-  m("西藏日报", "regional", ["西藏日报", "中国西藏新闻网", "西藏日报社", "西藏日报汉文版"], ["xzxw.com", "epaper.xzxw.com", "xzrb.com.cn"]),
-  m("西藏广播电视台", "regional", ["西藏广播电视台", "西藏卫视", "西藏电视台", "西藏人民广播电台", "西藏之声", "珠峰云", "西藏网络广播电视台", "西藏广电"], ["vtibet.cn", "vtibet.com"]),
-  m("中国西藏网", "central", ["中国西藏网"], ["tibet.cn"]),
+  m(
+    "经济日报",
+    "central",
+    ["经济日报", "中国经济网", "经济日报客户端", "经济日报新闻客户端"],
+    ["ce.cn", "paper.ce.cn", "jingji.com.cn"],
+    [{ platform: "douyin", name: "经济日报", uid: "MS4wLjABAAAAAI5NlnACEgEN-kvqlL6rVvZ9XKBXx-Bt_M1RVw8SJJ4" }],
+  ),
+  m(
+    "西藏日报",
+    "regional",
+    ["西藏日报", "中国西藏新闻网", "西藏日报社", "西藏日报汉文版"],
+    ["xzxw.com", "epaper.xzxw.com", "xzrb.com.cn"],
+    [
+      { platform: "douyin", name: "西藏日报", uid: "MS4wLjABAAAA5jvZ5QKUw2XBVmdLWAH-HwJVsN9IMbNiZQv0gXLXojQ" },
+      { platform: "douyin", name: "西藏新闻", uid: "MS4wLjABAAAAYVrl-JKpFZ0yyZ3hj1UxtMfvakMNQCUJPgm7-Miu6U0" },
+    ],
+  ),
+  m(
+    "西藏广播电视台",
+    "regional",
+    ["西藏广播电视台", "西藏卫视", "西藏电视台", "西藏人民广播电台", "西藏之声", "珠峰云", "西藏网络广播电视台", "西藏广电"],
+    ["vtibet.cn", "vtibet.com"],
+    [{ platform: "douyin", name: "西藏广播电视台", uid: "MS4wLjABAAAAf396o-oKqHSDbrSsyJ9-oOFB99JPRuETILV37SE8cW5NTjVvOsu2Sn5CjmsWtlan" }],
+  ),
+  m(
+    "中国西藏网",
+    "central",
+    ["中国西藏网"],
+    ["tibet.cn"],
+    [{ platform: "douyin", name: "中国西藏网", uid: "MS4wLjABAAAAibXqQFRVxW5RQ4k2YRqeJy3MS5BqOpt9_AKuCfU4Fnk" }],
+  ),
   m("光明日报", "central", ["光明日报", "光明网"], ["gmw.cn"]),
   m("中国日报", "central", ["中国日报", "中国日报网", "China Daily", "中国日报双语新闻"], ["chinadaily.com.cn"]),
   m("中国新闻社", "central", ["中国新闻社", "中国新闻网", "中新网", "中新社", "中新视频"], ["chinanews.com.cn", "chinanews.com"]),
@@ -35,7 +80,13 @@ export const DEFAULT_MEDIA: MediaEntry[] = [
   m("西藏商报", "regional", ["西藏商报"], []),
   m("拉萨日报", "regional", ["拉萨日报", "拉萨晚报", "拉萨融媒"], []),
   m("西藏发布", "gov", ["西藏发布"], ["xizang.gov.cn"]),
-  m("西藏文旅", "gov", ["西藏文旅", "西藏自治区文化和旅游厅", "文化西藏", "西藏旅游发布"], ["wlt.xizang.gov.cn"]),
+  m(
+    "西藏文旅",
+    "gov",
+    ["西藏文旅", "西藏自治区文化和旅游厅", "文化西藏", "西藏旅游发布"],
+    ["wlt.xizang.gov.cn"],
+    [{ platform: "douyin", name: "西藏文旅", uid: "MS4wLjABAAAA58iQKgdXIup-18sRcwX-V1K0PBllitsINZrQ09mczKU" }],
+  ),
   m("地市政务新媒体", "gov", ["拉萨发布", "日喀则发布", "昌都发布", "林芝发布", "山南发布", "那曲发布", "阿里发布", "拉萨文旅", "日喀则文旅", "昌都文旅", "林芝文旅", "山南文旅", "那曲文旅", "阿里文旅", "林芝市文化和旅游局", "拉萨市文化和旅游局"], []),
 ];
 

@@ -24,6 +24,7 @@ import {
   type SourceView,
   defaultCollectorOptions,
   isCollectorSite,
+  douyinSecUidOf,
   weiboUidOf,
   type CollectorOptions,
 } from "../../shared/types.ts";
@@ -200,6 +201,18 @@ const TIBET_SEEDS: Seed[] = [
     intervalHours: 6,
     builtin: false,
   },
+  {
+    id: "douyin-media",
+    name: "官方媒体抖音账号",
+    type: "douyin_user",
+    platform: "douyin",
+    scope: "public",
+    config: { fromMedia: true, accounts: [] },
+    enabled: true,
+    fetchContent: false,
+    intervalHours: 12,
+    builtin: false,
+  },
 ];
 
 function insertSeed(s: Seed): void {
@@ -223,6 +236,11 @@ export function seedSources(): void {
   if (!getSetting<boolean>("seeded_tibet", false)) {
     for (const s of TIBET_SEEDS) insertSeed(s);
     setSetting("seeded_tibet", true);
+  }
+  if (!getSetting<boolean>("seeded_douyin_media", false)) {
+    const dy = TIBET_SEEDS.find((s) => s.id === "douyin-media");
+    if (dy) insertSeed(dy);
+    setSetting("seeded_douyin_media", true);
   }
 }
 
@@ -322,10 +340,19 @@ function weiboUserHasAccounts(source: SourceRow): boolean {
   return getTibetSettings().media.some((m) => m.enabled && m.accounts.some((a) => a.platform === "weibo" && a.uid));
 }
 
+/** 抖音账号源有没有可读的账号：自己填的，或（勾选了时）官方媒体库里填了 sec_uid 的 */
+function douyinUserHasAccounts(source: SourceRow): boolean {
+  const cfg = source.config as { accounts?: { uid?: string }[]; fromMedia?: boolean };
+  if ((cfg.accounts ?? []).some((a) => a.uid)) return true;
+  if (cfg.fromMedia === false) return false;
+  return getTibetSettings().media.some((m) => m.enabled && m.accounts.some((a) => a.platform === "douyin" && a.uid));
+}
+
 /** 源当前能不能用（缺 Cookie、缺密钥、本机采集器没连上等），用于界面提示与跳过采集。 */
 export function sourceAvailability(source: SourceRow): { available: boolean; reason: string | null } {
   if ((source.type === "weibo" || source.type === "weibo_user") && !getCookieHeader("weibo")) return { available: false, reason: "未配置微博 Cookie" };
   if (source.type === "weibo_user" && !weiboUserHasAccounts(source)) return { available: false, reason: "还没有微博账号 uid（在西藏专项设置 → 官方媒体里填）" };
+  if (source.type === "douyin_user" && !douyinUserHasAccounts(source)) return { available: false, reason: "还没有抖音账号 sec_uid（在西藏专项设置 → 官方媒体里填）" };
   if (source.type === "deepseek" && !deepseekKeyFor(source)) return { available: false, reason: "未配置 DeepSeek 密钥" };
   if (isCollectorSource(source)) {
     const seen = collectorLastSeen();
@@ -433,6 +460,32 @@ export function cleanSourceConfig(type: SourceType, input: Record<string, unknow
       const days = Math.min(Math.max(Math.round(Number(input.days ?? 3)) || 3, 1), 30);
       if (!accounts.length && input.fromMedia === false) throw new Error("请至少填写一个微博账号（uid），或勾选「读取官方媒体库里的微博账号」");
       return { fromMedia: input.fromMedia !== false, accounts, keywords: [...new Set(keywords)], days };
+    }
+    case "douyin_user": {
+      const accounts: { uid: string; name: string }[] = [];
+      for (const a of Array.isArray(input.accounts) ? input.accounts : []) {
+        if (!a || typeof a !== "object") continue;
+        const o = a as Record<string, unknown>;
+        const name = str(o.name, 40);
+        const uid = douyinSecUidOf(str(o.uid, 300));
+        if (!uid) {
+          if (name) throw new Error(`抖音账号「${name}」还没填 sec_uid：主页地址 douyin.com/user/ 后面 MS4w 开头那串字符，也可以直接粘贴主页链接`);
+          continue;
+        }
+        const same = accounts.find((x) => x.uid === uid);
+        if (same) {
+          if (name && same.name === same.uid) same.name = name;
+          continue;
+        }
+        accounts.push({ uid, name: name || uid });
+      }
+      if (accounts.length > 100) throw new Error(`其它抖音账号最多 100 个（现在 ${accounts.length} 个）`);
+      const keywords = (Array.isArray(input.keywords) ? input.keywords : typeof input.keywords === "string" ? input.keywords.split(/[\n,，、]/) : [])
+        .map((k) => String(k).trim().slice(0, 30))
+        .filter(Boolean)
+        .slice(0, 30);
+      if (!accounts.length && input.fromMedia === false) throw new Error("请至少填写一个抖音账号（sec_uid），或勾选「读取官方媒体库里的抖音账号」");
+      return { fromMedia: input.fromMedia !== false, accounts, ...(keywords.length ? { keywords: [...new Set(keywords)] } : {}) };
     }
     case "local": {
       const site = isCollectorSite(input.site) || input.site === "push" || input.site === "manual" || input.site === "import" ? input.site : "douyin";

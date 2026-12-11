@@ -15,6 +15,7 @@ import { apiLimiter, authenticateApiKey, principalCanSee, type ApiPrincipal, typ
 import { getProject, listProjects, toProjectViews } from "../collect/projects.ts";
 import { collectorTasks, ingestItems } from "../collect/runner.ts";
 import { cleanComments, unseenUrls } from "../collect/store.ts";
+import { listCollectorBackfills, reportCollectorBackfill } from "../collect/official.ts";
 import { collectorStatus, markCollectorSeen, recordCollectorHeartbeat } from "../collect/sources.ts";
 import { getMentionDetail, listMentions, projectStats } from "../queries.ts";
 import { parseFilter } from "./admin.ts";
@@ -333,5 +334,39 @@ export function registerOpenRoutes(app: Hono): void {
     const p = principal(c);
     markCollectorSeen();
     return c.json({ data: collectorTasks().filter((t) => principalCanSee(p, t.projectId)) });
+  });
+
+  app.get("/open/v1/collector/backfills", (c) => {
+    const denied = requireScope(c, "ingest");
+    if (denied) return denied;
+    markCollectorSeen();
+    return c.json({ data: listCollectorBackfills() });
+  });
+
+  app.post("/open/v1/collector/backfills/:id/progress", async (c) => {
+    const denied = requireScope(c, "ingest");
+    if (denied) return denied;
+    markCollectorSeen();
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id) || id <= 0) return err(c, 400, "bad_request", "无效的补采任务编号");
+    const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!b) return err(c, 400, "bad_request", "请求体格式不对");
+    const rawItems = Array.isArray(b.items) ? b.items : [];
+    if (rawItems.length > 500) return err(c, 400, "bad_request", "单次最多提交 500 条");
+    const items = rawItems.map(toRawItem).filter((x): x is RawItem => Boolean(x));
+    try {
+      const r = reportCollectorBackfill(id, {
+        items,
+        cursor: typeof b.cursor === "string" ? b.cursor.slice(0, 80) : null,
+        accountName: typeof b.accountName === "string" ? b.accountName.slice(0, 60) : null,
+        advance: b.advance !== false,
+        finished: b.finished === true,
+        failed: b.failed === true,
+        error: typeof b.error === "string" ? b.error.slice(0, 300) : null,
+      });
+      return c.json({ data: r });
+    } catch (e) {
+      return err(c, 400, "bad_request", e instanceof Error ? e.message : String(e));
+    }
   });
 }

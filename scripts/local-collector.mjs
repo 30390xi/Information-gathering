@@ -10,7 +10,8 @@
 //   node scripts/local-collector.mjs login heimao   同上，黑猫投诉（用微博账号扫码登录，不登录搜不了）
 //   node scripts/local-collector.mjs login ctrip    打开携程：可以登录携程账号（不登录也能看点评，登录后验证少些），
 //                                                  出现滑块验证时也用它打开浏览器手动完成
-//   node scripts/local-collector.mjs run            立即跑一轮
+//   node scripts/local-collector.mjs run            立即跑一轮（含待执行的抖音官方账号历史补采）
+//   node scripts/local-collector.mjs backfill [--only 央视新闻]  只执行后台「补采历史」里的抖音官方账号任务（可指定单个账号）
 //   node scripts/local-collector.mjs serve          常驻运行，每 INTERVAL_HOURS 小时一轮；每 10 分钟发一次心跳，
 //                                                  离线或平台登录失效时舆情系统会推送预警
 //
@@ -300,6 +301,43 @@ async function blockedReason(page, site) {
   if (site === "douyin" && /登录后即可|扫码登录|请先登录/.test(text) && !/搜索结果/.test(text)) return "登录已失效";
   if (site === "heimao" && /扫码登录|账号登录|请先登录/.test(text)) return "登录已失效";
   return null;
+}
+
+/** 检测抖音等页面是否弹出验证码弹窗（包括 iframe 里的滑块验证码） */
+async function isCaptchaVisible(page, site) {
+  if (site === "douyin") {
+    const cap = await page
+      .locator('#captcha_container, [id*="captcha"], .captcha_verify_container')
+      .first()
+      .isVisible()
+      .catch(() => false);
+    if (cap) return true;
+  }
+  return (await blockedReason(page, site)) === "出现验证码";
+}
+
+/** 遇到验证码时不关浏览器，等待人工在打开的窗口里手动完成验证，通过后返回 true 自动继续 */
+async function waitForManualCaptcha(page, site, maxWaitSec = 300) {
+  if (HEADLESS) return false;
+  await page.bringToFront().catch(() => undefined);
+  log(`[${site}] ⚠️ 检测到验证码，浏览器保持打开！请在 Chrome 窗口里手动完成验证（最多等待 ${maxWaitSec} 秒，通过后会自动继续）…`);
+  const deadline = Date.now() + maxWaitSec * 1000;
+  let elapsed = 0;
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(2_000);
+    elapsed += 2;
+    const still = await isCaptchaVisible(page, site);
+    if (!still) {
+      await page.waitForTimeout(1_500);
+      log(`[${site}] ✅ 验证码已通过（等待 ${elapsed} 秒），继续采集！`);
+      return true;
+    }
+    if (elapsed % 30 === 0) {
+      log(`[${site}] 仍在等待人工完成验证码…（已等待 ${elapsed}/${maxWaitSec} 秒）`);
+    }
+  }
+  log(`[${site}] 等待人工验证超时（${maxWaitSec} 秒）`);
+  return false;
 }
 
 /* ------------------------------------------------------------------ *
@@ -991,7 +1029,351 @@ async function runOnce() {
     await ctx.close().catch(() => undefined);
   }
   log(`本轮结束：搜索或打开页面 ${summary.searches} 次，抓到 ${summary.items} 条，新增 ${summary.inserted}，命中项目 ${summary.matched}，失败 ${summary.failed}`);
+  await runBackfills();
   await heartbeat();
+}
+
+/** 滚动页面及内部可滚动容器到底部；nudge=true 时先微微回滚再触底，唤醒懒加载观察器 */
+async function scrollProfileBottom(page, nudge = false) {
+  await page.evaluate((doNudge) => {
+    const containers = [...document.querySelectorAll("div,ul,section,main")].filter((d) => {
+      try {
+        return d.scrollHeight > d.clientHeight + 200;
+      } catch {
+        return false;
+      }
+    });
+    if (doNudge) {
+      for (const d of containers) {
+        try {
+          d.scrollTop = Math.max(0, d.scrollTop - 400);
+        } catch {
+          /* ignore */
+        }
+      }
+      window.scrollBy(0, -400);
+    }
+    for (const d of containers) {
+      try {
+        d.scrollTop = d.scrollHeight;
+      } catch {
+        /* ignore */
+      }
+    }
+    window.scrollTo(0, document.body.scrollHeight);
+  }, nudge);
+  await page.mouse.wheel(0, 15_000);
+}
+
+/** 抓取单个抖音账号主页（遍历模式：适合西藏本地媒体，按时间窗滚动到 startMs 之前即停，忽略置顶旧视频） */
+async function scrapeDouyinProfileTraverse(page, account, startMs, endMs) {
+  const byUrl = new Map();
+  let reqs = 0;
+  let hasMore = 1;
+  let minTs = Infinity;
+  let notify = null;
+  const waitResp = (ms) =>
+    new Promise((resolve) => {
+      const t = setTimeout(() => {
+        notify = null;
+        resolve(false);
+      }, ms);
+      notify = () => {
+        clearTimeout(t);
+        notify = null;
+        resolve(true);
+      };
+    });
+
+  const onResp = async (res) => {
+    if (!res.url().includes("/aweme/v1/web/aweme/post/")) return;
+    const j = await res.json().catch(() => null);
+    if (!j) return;
+    reqs += 1;
+    hasMore = Number(j.has_more ?? 0);
+    const list = Array.isArray(j.aweme_list) ? j.aweme_list : [];
+    for (const aw of list) {
+      const c = Number(aw?.create_time || 0) * 1000;
+      if (c > 0 && !aw?.is_top && c < minTs) minTs = c;
+      if (!c || c < startMs || c > endMs) continue;
+      const item = mapAweme(aw);
+      if (!item) continue;
+      if (!item.author) item.author = account.name;
+      byUrl.set(item.url, item);
+    }
+    if (notify) notify();
+  };
+
+  page.on("response", onResp);
+  try {
+    await page.goto(`https://www.douyin.com/user/${account.uid}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await page.waitForTimeout(5_000);
+    if (reqs === 0) {
+      if (await isCaptchaVisible(page, "douyin")) {
+        if (!(await waitForManualCaptcha(page, "douyin"))) throw blockedError("出现验证码");
+      } else {
+        const reason = await blockedReason(page, "douyin");
+        if (reason) throw blockedError(reason);
+      }
+    }
+    let rnd = 0;
+    let idle = 0;
+    let lastReqs = -1;
+    while (idle < 20) {
+      rnd += 1;
+      const p = waitResp(2_500);
+      await scrollProfileBottom(page, idle >= 3);
+      await p;
+      if (minTs < startMs) break;
+      if (reqs === lastReqs) {
+        idle += 1;
+        if (idle === 5 || idle === 12) {
+          if (await isCaptchaVisible(page, "douyin")) {
+            if (await waitForManualCaptcha(page, "douyin")) {
+              idle = 0;
+              continue;
+            }
+            throw blockedError("出现验证码");
+          }
+          const reason = await blockedReason(page, "douyin");
+          if (reason) throw blockedError(reason);
+        }
+      } else {
+        idle = 0;
+        lastReqs = reqs;
+      }
+      if (hasMore === 0 && idle >= 3) break;
+      if (rnd % 20 === 0) {
+        const earliest = Number.isFinite(minTs) ? new Date(minTs).toISOString().slice(0, 10) : "-";
+        log(`[douyin-backfill] ${account.name}（遍历）第 ${rnd} 轮，请求 ${reqs} 次，窗内 ${byUrl.size} 条，最早非置顶 ${earliest}`);
+      }
+    }
+  } finally {
+    page.off("response", onResp);
+  }
+  return [...byUrl.values()];
+}
+
+/** 抓取单个抖音账号主页（站内搜索模式：适合新华社/人民日报/央视等全国大号，用「搜索 Ta 的作品」按核心涉藏词精准召回） */
+async function scrapeDouyinProfileSearch(page, account, keywords, startMs, endMs) {
+  const byUrl = new Map();
+  let hasMore = 0;
+  let notify = null;
+  const waitResp = (ms) =>
+    new Promise((resolve) => {
+      const t = setTimeout(() => {
+        notify = null;
+        resolve(false);
+      }, ms);
+      notify = () => {
+        clearTimeout(t);
+        notify = null;
+        resolve(true);
+      };
+    });
+
+  const onResp = async (res) => {
+    if (!res.url().includes("/aweme/v1/web/home/search/item/")) return;
+    const j = await res.json().catch(() => null);
+    if (!j) return;
+    hasMore = Number(j.has_more ?? 0);
+    const list = Array.isArray(j.aweme_list) ? j.aweme_list : [];
+    for (const x of list) {
+      const aw = x && typeof x.item === "object" ? x.item : x;
+      const c = Number(aw?.create_time || 0) * 1000;
+      if (!c || c < startMs || c > endMs) continue;
+      const item = mapAweme(aw);
+      if (!item) continue;
+      if (!item.author) item.author = account.name;
+      byUrl.set(item.url, item);
+    }
+    if (notify) notify();
+  };
+
+  page.on("response", onResp);
+  let fallbackTraverse = false;
+  try {
+    await page.goto(`https://www.douyin.com/user/${account.uid}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await page.waitForTimeout(5_000);
+    if (await isCaptchaVisible(page, "douyin")) {
+      if (!(await waitForManualCaptcha(page, "douyin"))) throw blockedError("出现验证码");
+    } else {
+      const initBlocked = await blockedReason(page, "douyin");
+      if (initBlocked) throw blockedError(initBlocked);
+    }
+
+    const findSearchBox = async () => {
+      const selectors = ['input[placeholder="搜索 Ta 的作品"]', 'input[placeholder*="搜索 Ta"]', 'input[placeholder*="搜作品"]'];
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        for (const sel of selectors) {
+          const loc = page.locator(sel);
+          if ((await loc.count().catch(() => 0)) > 0) return loc.first();
+        }
+        await page.waitForTimeout(1_200);
+      }
+      return null;
+    };
+
+    const firstBox = await findSearchBox();
+    if (!firstBox) {
+      log(`[douyin-backfill] ${account.name} 主页未找到「搜索 Ta 的作品」输入框，回退为主页时间窗遍历`);
+      fallbackTraverse = true;
+    } else {
+      for (let ki = 0; ki < keywords.length; ki += 1) {
+        const kw = keywords[ki];
+        if (await isCaptchaVisible(page, "douyin")) {
+          if (!(await waitForManualCaptcha(page, "douyin"))) throw blockedError("出现验证码");
+        }
+        const searchOnce = async () => {
+          const box = (await findSearchBox()) || firstBox;
+          await box.click();
+          await box.fill("");
+          await page.waitForTimeout(200);
+          await box.type(kw, { delay: 40 });
+          await page.waitForTimeout(350);
+          hasMore = 0;
+          const firstP = waitResp(6_000);
+          await box.press("Enter");
+          return firstP;
+        };
+        let got = await searchOnce();
+        if (!got) {
+          if (await isCaptchaVisible(page, "douyin")) {
+            if (!(await waitForManualCaptcha(page, "douyin"))) throw blockedError("出现验证码");
+            got = await searchOnce();
+          } else {
+            const reason = await blockedReason(page, "douyin");
+            if (reason) throw blockedError(reason);
+          }
+        }
+        let rnd = 0;
+        while (rnd < 8 && hasMore !== 0) {
+          rnd += 1;
+          const p = waitResp(2_200);
+          await scrollProfileBottom(page, rnd >= 2);
+          const moreGot = await p;
+          if (!moreGot) {
+            if (await isCaptchaVisible(page, "douyin")) {
+              if (await waitForManualCaptcha(page, "douyin")) continue;
+              throw blockedError("出现验证码");
+            }
+            break;
+          }
+        }
+        log(`[douyin-backfill] ${account.name} [${ki + 1}/${keywords.length}] 搜「${kw}」→ 累计窗内 ${byUrl.size} 条`);
+        await jitter(5_000, 9_000);
+      }
+    }
+  } finally {
+    page.off("response", onResp);
+  }
+  if (fallbackTraverse) return scrapeDouyinProfileTraverse(page, account, startMs, endMs);
+  return [...byUrl.values()];
+}
+
+/** 分批上报单个抖音账号的补采结果（每批最多 400 条，最后一批推进 done 进度） */
+async function pushBackfillAccount(jobId, accountName, items, finished) {
+  const CHUNK = 400;
+  if (!items.length) {
+    return call(`/open/v1/collector/backfills/${jobId}/progress`, {
+      method: "POST",
+      body: JSON.stringify({ items: [], accountName, cursor: accountName, advance: true, finished }),
+    });
+  }
+  let res = null;
+  for (let i = 0; i < items.length; i += CHUNK) {
+    const last = i + CHUNK >= items.length;
+    res = await call(`/open/v1/collector/backfills/${jobId}/progress`, {
+      method: "POST",
+      body: JSON.stringify({
+        items: items.slice(i, i + CHUNK),
+        accountName,
+        cursor: accountName,
+        advance: last,
+        finished: last && finished,
+      }),
+    });
+  }
+  return res;
+}
+
+/** 执行后台「补采历史」中排队的抖音官方账号任务（支持断点续跑，可用 --only 账号名 只补指定账号） */
+async function runBackfills(onlyNames = []) {
+  if (!SERVER || !API_KEY) throw new Error("请设置环境变量 SERVER_URL 和 API_KEY（可以写在项目根目录的 .env.collector 里）");
+  let jobs;
+  try {
+    const r = await call("/open/v1/collector/backfills");
+    jobs = Array.isArray(r?.data) ? r.data : [];
+  } catch (err) {
+    // 兼容尚未升级的旧版服务端
+    if (/404|接口不存在/.test(String(err?.message || err))) return;
+    throw err;
+  }
+  if (!jobs.length) {
+    log("没有待执行的抖音官方账号补采任务");
+    return;
+  }
+  log(`发现 ${jobs.length} 个抖音官方账号补采任务${onlyNames.length ? `（仅执行：${onlyNames.join("、")}）` : ""}`);
+  const ctx = await openContext(HEADLESS);
+  const page = ctx.pages()[0] || (await ctx.newPage());
+  // 只屏蔽视频流（mp4/m4s）省流量；不屏蔽图片，确保弹窗验证码图片能正常显示供人工通过
+  await page.route(/\.(mp4|m4s)(\?.*)?$/i, (r) => r.abort());
+  try {
+    for (const job of jobs) {
+      let accounts = Array.isArray(job.accounts) ? job.accounts : [];
+      if (onlyNames.length) {
+        accounts = accounts.filter((a) => onlyNames.includes(a.name) || onlyNames.includes(a.mediaName));
+      }
+      if (!accounts.length) {
+        if (!onlyNames.length) {
+          await call(`/open/v1/collector/backfills/${job.id}/progress`, {
+            method: "POST",
+            body: JSON.stringify({ items: [], failed: true, error: "没有配置抖音账号 sec_uid" }),
+          });
+        } else {
+          log(`[douyin-backfill #${job.id}] 未找到匹配的账号：${onlyNames.join("、")}`);
+        }
+        continue;
+      }
+      const keywords = Array.isArray(job.keywords) && job.keywords.length ? job.keywords : ["西藏", "拉萨", "林芝", "日喀则", "昌都", "山南", "那曲", "阿里", "布达拉宫", "珠峰", "纳木错", "羊卓雍措"];
+      const startMs = Date.parse(`${job.startDay}T00:00:00+08:00`);
+      const endMs = Date.parse(`${job.endDay}T23:59:59.999+08:00`);
+      const startIdx = onlyNames.length ? 0 : Math.min(Math.max(Number(job.done) || 0, 0), accounts.length);
+      log(`[douyin-backfill #${job.id}] ${job.sourceName}（${job.startDay} 至 ${job.endDay}），从第 ${startIdx + 1}/${accounts.length} 个账号开始`);
+      for (let i = startIdx; i < accounts.length; i += 1) {
+        const acc = accounts[i];
+        const useSearch = acc.mode === "search" && keywords.length > 0;
+        log(`[douyin-backfill #${job.id}] 开始 ${acc.name}（${useSearch ? `搜索 Ta 的作品 · ${keywords.length} 词` : "主页时间窗遍历"}）`);
+        try {
+          const items = useSearch
+            ? await scrapeDouyinProfileSearch(page, acc, keywords, startMs, endMs)
+            : await scrapeDouyinProfileTraverse(page, acc, startMs, endMs);
+          siteStatus.douyin = { ok: true, error: null, at: new Date().toISOString() };
+          const r = await pushBackfillAccount(job.id, acc.name, items, i === accounts.length - 1);
+          const d = r?.data;
+          log(`[douyin-backfill #${job.id}] ${acc.name}（${i + 1}/${accounts.length}）窗内 ${items.length} 条，新入库 ${d?.inserted ?? 0}，收进项目 ${d?.matched ?? 0}`);
+          if (d?.status === "cancelled" || d?.status === "done") break;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          log(`[douyin-backfill #${job.id}] ${acc.name} 失败：${msg}`);
+          if (err?.blocked) {
+            siteStatus.douyin = { ok: false, error: msg, at: new Date().toISOString() };
+            void heartbeat();
+            await call(`/open/v1/collector/backfills/${job.id}/progress`, {
+              method: "POST",
+              body: JSON.stringify({ items: [], accountName: acc.name, advance: false, failed: true, error: `抖音${msg}（在账号「${acc.name}」中断，请重新登录或过验证后点断点续跑）` }),
+            }).catch(() => undefined);
+            break;
+          }
+          // 非风控类单账号异常：推进进度并继续下一个账号
+          await pushBackfillAccount(job.id, acc.name, [], i === accounts.length - 1).catch(() => undefined);
+        }
+        await jitter(4_000, 8_000);
+      }
+    }
+  } finally {
+    await ctx.close().catch(() => undefined);
+  }
 }
 
 async function serve() {
@@ -1010,12 +1392,18 @@ async function serve() {
   }
 }
 
-const [cmd, arg] = process.argv.slice(2);
+const [cmd, arg, ...restArgs] = process.argv.slice(2);
+const parseOnlyNames = (args) => {
+  const idx = args.indexOf("--only");
+  const raw = idx >= 0 ? args[idx + 1] : args.find((a) => a.startsWith("--only="))?.slice(7);
+  return raw ? raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean) : [];
+};
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
-  const job = cmd === "login" ? login(arg) : cmd === "run" ? runOnce() : cmd === "serve" ? serve() : null;
+  const onlyNames = parseOnlyNames([arg, ...restArgs].filter(Boolean));
+  const job = cmd === "login" ? login(arg) : cmd === "run" ? runOnce() : cmd === "backfill" ? runBackfills(onlyNames) : cmd === "serve" ? serve() : null;
   if (!job) {
-    console.log(`用法：node scripts/local-collector.mjs login ${Object.keys(SITES).join("|")} | run | serve`);
+    console.log(`用法：node scripts/local-collector.mjs login ${Object.keys(SITES).join("|")} | run | backfill [--only 账号名] | serve`);
     process.exit(1);
   }
   job.catch((err) => {

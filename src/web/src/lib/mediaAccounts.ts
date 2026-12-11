@@ -6,7 +6,7 @@
  * 负责表格行和存储互转、从 Excel 粘贴多行、标出重复行、保存前的检查。
  */
 import type { MediaEntry, Platform } from "../../../shared/types.ts";
-import { PLATFORM_LABEL, PLATFORMS, weiboUidOf } from "../../../shared/types.ts";
+import { PLATFORM_LABEL, PLATFORMS, douyinSecUidOf, weiboUidOf } from "../../../shared/types.ts";
 
 /** platform 为空串 = 不限平台 */
 export type AccountRow = { id: number; platform: Platform | ""; name: string; uid: string };
@@ -37,7 +37,7 @@ export function namesOf(rows: AccountRow[]): MediaNames {
   const accounts: MediaEntry["accounts"] = [];
   for (const r of rows) {
     const name = r.name.trim();
-    const uid = r.platform === "weibo" ? r.uid : "";
+    const uid = r.platform === "weibo" ? weiboUidOf(r.uid) : r.platform === "douyin" ? douyinSecUidOf(r.uid) : "";
     if (!r.platform) {
       if (name) aliases.push(name);
     } else if (name || uid) {
@@ -91,8 +91,8 @@ export function platformFromText(text: string): Platform | "" | undefined {
   return exact(t) ?? exact(t.replace(/^新浪/, "").replace(/(?:账号|号)$/, ""));
 }
 
-const URL_START = /^(?:https?:\/\/|\/\/|www\.|(?:m\.)?weibo\.(?:com|cn)\/)/i;
-const HEADER = /^(?:平台|账号|账号名|账号名称|名称|来源名|uid|微博uid|主页|主页链接)$/i;
+const URL_START = /^(?:https?:\/\/|\/\/|www\.|(?:m\.)?weibo\.(?:com|cn)\/|(?:www\.)?douyin\.com\/)/i;
+const HEADER = /^(?:平台|账号|账号名|账号名称|名称|来源名|uid|微博uid|sec_uid|抖音sec_uid|账号id|主页|主页链接)$/i;
 
 /**
  * 粘贴进表格的多行文本 → 表格行。每行可以是 Excel 复制的几列（制表符分隔）：平台、账号名、uid（或主页链接），
@@ -121,14 +121,22 @@ export function parsePastedAccounts(text: string, fallback: Platform | ""): Acco
         }
       }
       // 网址只当 uid 来源，不会被当成账号名；带连字符、字母的（「CCTV-13」）不当 uid
-      if (URL_START.test(c) || /^\d{5,20}$/.test(c)) {
-        uid ||= weiboUidOf(c);
+      if (URL_START.test(c) || /^\d{5,20}$/.test(c) || /^MS4w[A-Za-z0-9_-]{8,116}$/.test(c)) {
+        const dy = douyinSecUidOf(c);
+        const wb = dy ? "" : weiboUidOf(c);
+        if (dy) {
+          uid ||= dy;
+          platform ??= "douyin";
+        } else if (wb) {
+          uid ||= wb;
+          platform ??= "weibo";
+        }
         continue;
       }
       name ||= c;
     }
     platform ??= uid ? "weibo" : fallback;
-    if (platform !== "weibo") uid = "";
+    uid = platform === "weibo" ? weiboUidOf(uid) : platform === "douyin" ? douyinSecUidOf(uid) : "";
     if (name || uid) out.push(newRow(platform, name.slice(0, ACCOUNT_NAME_MAX), uid));
   }
   return out;

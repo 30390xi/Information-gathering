@@ -317,7 +317,7 @@ function dupCounts(rows: MentionRow[]): Map<string, number> {
 }
 
 export function listMentions(filter: MentionFilter, scope: ListScope, page = 1, pageSize = 30): Paged<MentionView> {
-  const size = Math.min(Math.max(Math.round(pageSize) || 30, 1), 200);
+  const size = Math.min(Math.max(Math.round(pageSize) || 30, 1), 1000);
   const p = Math.max(Math.round(page) || 1, 1);
   const { where, params } = buildWhere(filter, scope);
   // 计数只在条件用到内容表的字段（搜索）时才关联内容表
