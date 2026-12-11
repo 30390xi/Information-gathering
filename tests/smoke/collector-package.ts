@@ -6,7 +6,7 @@
  * 只在 Windows、macOS 上有意义；在别的系统上直接跳过。
  */
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -34,6 +34,7 @@ const { seedSources } = await import("../../src/server/collect/sources.ts");
 const { createApp } = await import("../../src/server/app.ts");
 const { ensurePackages, packageState } = await import("../../src/server/collector/package.ts");
 const { listCollectors } = await import("../../src/server/collect/collectors.ts");
+const { readZipEntries } = await import("../../src/server/lib/zip.ts");
 const { serve } = await import("@hono/node-server");
 
 migrate();
@@ -102,11 +103,32 @@ try {
   record("下载安装包", true, `${(readFileSync(zipPath).length / 1024 / 1024).toFixed(1)} MB`);
 
   // 2. 用系统自带的工具解压
-  const out = join(work, "unzipped");
-  const unzip = IS_WIN
-    ? await run("powershell.exe", ["-NoProfile", "-Command", `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${out}' -Force`])
-    : await run("ditto", ["-x", "-k", zipPath, out]);
-  record(IS_WIN ? "用 Expand-Archive 解压" : "用 ditto（和访达的「归档实用工具」一样）解压", unzip.code === 0, unzip.out.trim());
+  let out = join(work, "unzipped");
+  if (IS_WIN) {
+    // 资源管理器的「全部解压」（Shell.Application，和用户右键解压是同一套，验证中文文件名）；CopyHere 在后台复制，等文件数齐了再往下
+    const files = readZipEntries(readFileSync(zipPath)).size;
+    mkdirSync(out, { recursive: true });
+    const ps = (script: string) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference = 'Stop'; ${script}`], { timeoutMs: 300_000 });
+    const explorer = await ps(
+      `$s = New-Object -ComObject Shell.Application; $s.NameSpace('${out}').CopyHere($s.NameSpace('${zipPath}').Items(), 20); ` +
+        `for ($i = 0; $i -lt 240; $i++) { if ((Get-ChildItem -LiteralPath '${out}' -Recurse -File -ErrorAction SilentlyContinue).Count -ge ${files}) { exit 0 }; Start-Sleep -Milliseconds 500 }; exit 3`,
+    );
+    const ok = explorer.code === 0 && existsSync(join(out, "舆情采集器", "app", "config.json"));
+    const got = readdirSync(out, { recursive: true }).length;
+    if (ok) record("用资源管理器的「全部解压」解压（中文文件名正确）", true, `${files} 个文件`);
+    // 一个文件都没解出来：多半是这台 CI 机器上没有桌面会话、用不了资源管理器，不算安装包的问题
+    else if (!got) console.log(`  资源管理器的解压在这台机器上用不了，改用 .NET 解压：${explorer.out.trim()}`);
+    else record("用资源管理器的「全部解压」解压", false, `解出来的文件名不对：${readdirSync(out).join("、")}`);
+    if (!ok) {
+      // 资源管理器的解压用不了（CI 机器上没有桌面会话等）：换 .NET 的解压，接着测后面的
+      out = join(work, "unzipped-dotnet");
+      const dotnet = await ps(`Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${zipPath}', '${out}')`);
+      record("用 .NET 的 ZipFile 解压", dotnet.code === 0, dotnet.out.trim());
+    }
+  } else {
+    const unzip = await run("ditto", ["-x", "-k", zipPath, out]);
+    record("用 ditto（和访达的「归档实用工具」一样）解压", unzip.code === 0, unzip.out.trim());
+  }
   const root = join(out, "舆情采集器");
   const appDir = IS_WIN ? join(root, "app") : join(root, "舆情采集器.app", "Contents", "Resources", "app");
   const runtime = IS_WIN ? join(root, "runtime", "node.exe") : join(root, "舆情采集器.app", "Contents", "Resources", "runtime", process.arch === "arm64" ? "node-arm64" : "node-x64");
