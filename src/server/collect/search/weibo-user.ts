@@ -21,7 +21,7 @@ export type WeiboUserConfig = {
   days?: number;
 };
 
-const MAX_PAGES = 10;
+const MAX_PAGES = 50;
 const HEADERS = { referer: "https://weibo.com/", accept: "application/json, text/plain, */*", "x-requested-with": "XMLHttpRequest" };
 
 type ListResponse = { ok?: number; data?: { list?: Record<string, unknown>[]; statuses?: Record<string, unknown>[]; total?: number }; msg?: string; url?: string };
