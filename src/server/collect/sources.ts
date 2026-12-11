@@ -24,6 +24,7 @@ import {
   type SourceView,
   defaultCollectorOptions,
   isCollectorSite,
+  weiboUidOf,
   type CollectorOptions,
 } from "../../shared/types.ts";
 
@@ -406,14 +407,25 @@ export function cleanSourceConfig(type: SourceType, input: Record<string, unknow
       return { baseUrl: cleanPaperBase(str(input.baseUrl, 300)), paperName, tibetOnly: input.tibetOnly !== false };
     }
     case "weibo_user": {
-      const accounts = (Array.isArray(input.accounts) ? input.accounts : [])
-        .flatMap((a): { uid: string; name: string }[] => {
-          if (!a || typeof a !== "object") return [];
-          const o = a as Record<string, unknown>;
-          const uid = str(o.uid, 20).replace(/\D/g, "");
-          return uid ? [{ uid, name: str(o.name, 40) || uid }] : [];
-        })
-        .slice(0, 100);
+      // uid 也可以填主页链接；同一个 uid 只留一个；填了名称没填 uid 的报出来（以前悄悄丢掉）；没填名称的用 uid 当名称
+      const accounts: { uid: string; name: string }[] = [];
+      for (const a of Array.isArray(input.accounts) ? input.accounts : []) {
+        if (!a || typeof a !== "object") continue;
+        const o = a as Record<string, unknown>;
+        const name = str(o.name, 40);
+        const uid = weiboUidOf(typeof o.uid === "number" ? String(o.uid) : str(o.uid, 300));
+        if (!uid) {
+          if (name) throw new Error(`微博账号「${name}」还没填 uid：账号主页地址 weibo.com/u/ 后面那串数字，也可以直接粘贴主页链接`);
+          continue;
+        }
+        const same = accounts.find((x) => x.uid === uid);
+        if (same) {
+          if (name && same.name === same.uid) same.name = name;
+          continue;
+        }
+        accounts.push({ uid, name: name || uid });
+      }
+      if (accounts.length > 100) throw new Error(`其它微博账号最多 100 个（现在 ${accounts.length} 个）`);
       const keywords = (Array.isArray(input.keywords) ? input.keywords : typeof input.keywords === "string" ? input.keywords.split(/[\n,，、]/) : [])
         .map((k) => String(k).trim().slice(0, 30))
         .filter(Boolean)

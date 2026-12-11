@@ -9,6 +9,7 @@ import {
   REGIONS,
   isMediaLevel,
   isPlatform,
+  weiboUidOf,
   type KeywordLibrary,
   type MediaAccount,
   type MediaEntry,
@@ -121,14 +122,21 @@ export function cleanMediaList(raw: unknown): MediaEntry[] {
     const o = v as Record<string, unknown>;
     const name = str(o.name, "", 30);
     if (!name || out.some((m) => m.name === name)) continue;
-    const accounts: MediaAccount[] = (Array.isArray(o.accounts) ? o.accounts : []).flatMap((a): MediaAccount[] => {
-      if (!a || typeof a !== "object") return [];
+    // 同一平台的同名账号只留一个（后面那个填了 uid、前面的没填时补上）；uid 也可以填主页链接
+    const accounts: MediaAccount[] = [];
+    for (const a of Array.isArray(o.accounts) ? o.accounts : []) {
+      if (!a || typeof a !== "object") continue;
       const x = a as Record<string, unknown>;
       const n = str(x.name, "", 40);
-      const uid = str(x.uid, "", 20).replace(/\D/g, "");
-      if (!n || !isPlatform(x.platform)) return [];
-      return [{ platform: x.platform, name: n, ...(uid ? { uid } : {}) }];
-    });
+      const uid = weiboUidOf(typeof x.uid === "number" ? String(x.uid) : str(x.uid, "", 200));
+      if (!n || !isPlatform(x.platform)) continue;
+      const same = accounts.find((y) => y.platform === x.platform && y.name === n);
+      if (same) {
+        if (uid && !same.uid) same.uid = uid;
+        continue;
+      }
+      accounts.push({ platform: x.platform, name: n, ...(uid ? { uid } : {}) });
+    }
     out.push({
       name,
       level: isMediaLevel(o.level) ? o.level : "other",

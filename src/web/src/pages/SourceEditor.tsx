@@ -7,6 +7,7 @@ import { useApi } from "../lib/hooks.ts";
 import { fmtTime } from "../lib/format.ts";
 import { navigate } from "../lib/router.ts";
 import { Button, Dialog, ErrorNote, Field, Panel, Segmented, Spinner, TagInput, Toggle, cx, useToast } from "../ui.tsx";
+import { WeiboAccountsTable } from "./WeiboAccounts.tsx";
 
 type Kind = "sites" | "api" | "rss" | "html" | "json";
 
@@ -152,25 +153,8 @@ const TEMPLATES: { title: string; text: string; draft: () => Draft }[] = [
   },
 ];
 
-/** 微博账号：一行「名称:uid」 */
-function accountsToText(v: unknown): string {
-  return (Array.isArray(v) ? v : []).map((a) => (a && typeof a === "object" ? `${String((a as { name?: string }).name ?? "")}:${String((a as { uid?: string }).uid ?? "")}` : "")).filter(Boolean).join("\n");
-}
-function textToAccounts(t: string): { uid: string; name: string }[] {
-  return t
-    .split(/\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => {
-      const [name = "", uid = ""] = l.split(/[:：]/).map((x) => x.trim());
-      return { name: name || uid, uid: uid.replace(/\D/g, "") || (/^\d+$/.test(name) ? name : "") };
-    })
-    .filter((a) => a.uid);
-}
-
 function OfficialSourcePanel({ draft, setCfg, setInterval: setHours }: { draft: Draft; setCfg: (p: Record<string, unknown>) => void; setInterval: (h: number) => void }) {
   const cfg = draft.config;
-  const [accounts, setAccounts] = useState(() => accountsToText(cfg.accounts));
   const interval = (
     <Field label="多久读一次（小时）" hint={draft.type === "paper" ? "每次读今天和昨天的报纸（已完整读过的日期不再读）" : "每次读最近几天的发文"}>
       <input type="number" min={1} max={168} className="field" value={draft.intervalHours} onChange={(e) => setHours(Number(e.target.value))} />
@@ -209,12 +193,12 @@ function OfficialSourcePanel({ draft, setCfg, setInterval: setHours }: { draft: 
           <span>
             读取官方媒体库里填了 uid 的微博账号
             <span className="mt-0.5 block text-[13px] text-ink-3">
-              在 <a href="#/tibet">西藏专项设置 → 官方媒体</a> 给每家媒体填「名称:uid」。
+              在 <a href="#/tibet">西藏专项设置 → 官方媒体库</a> 点开媒体，在账号表里添加微博账号并填上 uid。
             </span>
           </span>
         </label>
-        <Field label="其它账号（名称:uid，一行一个）" hint="uid 是账号主页地址 weibo.com/u/ 后面的数字">
-          <textarea className="field text-[13px]" rows={4} value={accounts} onChange={(e) => setAccounts(e.target.value)} onBlur={() => setCfg({ accounts: textToAccounts(accounts) })} />
+        <Field label="其它账号" group hint="官方媒体库里没有的账号（政务号、文旅号……）。uid 是账号主页地址 weibo.com/u/ 后面那串数字，也可以直接粘贴主页链接。" className="sm:col-span-2">
+          <WeiboAccountsTable value={cfg.accounts} onChange={(accounts) => setCfg({ accounts })} />
         </Field>
         <Field label="只要含这些词的发文" hint="每个词各搜一次；留空 = 账号全部发文">
           <TagInput label="关键词" value={(cfg.keywords as string[]) ?? []} onChange={(v) => setCfg({ keywords: v })} placeholder="西藏" max={20} />

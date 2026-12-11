@@ -2,13 +2,14 @@
  * 西藏专项设置：报头与期号、统计口径（互动量、舆情等级、重磅稿件）、官方媒体库、自定义地市词。
  */
 import { useEffect, useState } from "react";
-import { Plus, RotateCcw, Trash2 } from "lucide-react";
-import type { LevelThreshold, MediaEntry, MediaLevel, Platform, Region, ReportKind, TibetSettings } from "../../../shared/types.ts";
-import { MEDIA_LEVEL_TEXT, PLATFORM_LABEL, PLATFORMS, REGIONS, REGION_FULL, REPORT_KIND_TEXT } from "../../../shared/types.ts";
+import type { LevelThreshold, Region, ReportKind, TibetSettings } from "../../../shared/types.ts";
+import { PLATFORM_LABEL, PLATFORMS, REGIONS, REGION_FULL, REPORT_KIND_TEXT } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
+import { mediaProblems } from "../lib/mediaAccounts.ts";
 import { loadTibetSettings, type TibetSettingsResponse } from "../lib/tibet.ts";
 import { Button, ErrorNote, Field, Panel, Spinner, Toggle, useToast } from "../ui.tsx";
 import { useProjects } from "../App.tsx";
+import { MediaLibrary } from "./MediaLibrary.tsx";
 
 const lines = (v: string[]) => v.join("\n");
 const parseLines = (v: string) =>
@@ -30,73 +31,6 @@ function Threshold({ value, onChange, name }: { value: LevelThreshold; onChange:
       <NumberInput label={`${name}转发量`} value={value.shares} onChange={(v) => onChange({ ...value, shares: v })} />
       或评论 ≥
       <NumberInput label={`${name}评论量`} value={value.comments} onChange={(v) => onChange({ ...value, comments: v })} />
-    </div>
-  );
-}
-
-/** 微博账号：一行「名称:uid」 */
-const accountsText = (m: MediaEntry) => m.accounts.filter((a) => a.platform === "weibo").map((a) => `${a.name}${a.uid ? `:${a.uid}` : ""}`).join("\n");
-function parseAccounts(text: string, m: MediaEntry): MediaEntry["accounts"] {
-  const others = m.accounts.filter((a) => a.platform !== "weibo");
-  const weibo = text
-    .split(/\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => {
-      const [name, uid] = l.split(/[:：]/).map((x) => x.trim());
-      return { platform: "weibo" as Platform, name: name || uid || "", ...(uid && /^\d+$/.test(uid) ? { uid } : {}) };
-    })
-    .filter((a) => a.name);
-  return [...others, ...weibo];
-}
-
-/** 失焦时才解析（输入到一半的「名称:」不会被吞掉）；外部改了账号（例如删掉上面一家媒体）时跟着刷新 */
-function AccountsInput({ media, onCommit }: { media: MediaEntry; onCommit: (a: MediaEntry["accounts"]) => void }) {
-  const [text, setText] = useState(() => accountsText(media));
-  useEffect(() => setText(accountsText(media)), [media]);
-  return <textarea className="field text-[13px]" rows={3} value={text} onChange={(e) => setText(e.target.value)} onBlur={() => onCommit(parseAccounts(text, media))} placeholder="名称:uid，一行一个" />;
-}
-
-function MediaTable({ media, onChange, defaults }: { media: MediaEntry[]; onChange: (m: MediaEntry[]) => void; defaults: MediaEntry[] }) {
-  const set = (i: number, patch: Partial<MediaEntry>) => onChange(media.map((m, k) => (k === i ? { ...m, ...patch } : m)));
-  return (
-    <div className="space-y-3">
-      {media.map((m, i) => (
-        <div key={i} className="rounded-md border border-line p-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <Toggle checked={m.enabled} onChange={(v) => set(i, { enabled: v })} label={`启用「${m.name}」`} />
-            <input className="field !h-8 !w-44 !py-0 font-medium" value={m.name} aria-label="媒体名称" onChange={(e) => set(i, { name: e.target.value })} />
-            <select className="field !h-8 !w-32 !py-0" value={m.level} aria-label="媒体类型" onChange={(e) => set(i, { level: e.target.value as MediaLevel })}>
-              {(Object.keys(MEDIA_LEVEL_TEXT) as MediaLevel[]).map((l) => (
-                <option key={l} value={l}>
-                  {MEDIA_LEVEL_TEXT[l]}
-                </option>
-              ))}
-            </select>
-            <span className="flex-1" />
-            <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" aria-hidden />} aria-label={`删除「${m.name}」`} onClick={() => onChange(media.filter((_, k) => k !== i))} />
-          </div>
-          <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-3">
-            <Field label="账号名 / 来源名" hint="各平台的账号名、网站名，一行一个">
-              <textarea className="field text-[13px]" rows={3} value={lines(m.aliases)} onChange={(e) => set(i, { aliases: parseLines(e.target.value) })} />
-            </Field>
-            <Field label="网站域名" hint="官网、客户端、数字报，例如 people.com.cn">
-              <textarea className="field text-[13px]" rows={3} value={lines(m.domains)} onChange={(e) => set(i, { domains: parseLines(e.target.value) })} />
-            </Field>
-            <Field label="微博账号（名称:uid）" hint="uid 是账号主页地址 weibo.com/u/后面的数字；填了才能按账号补采历史">
-              <AccountsInput media={m} onCommit={(accounts) => set(i, { accounts })} />
-            </Field>
-          </div>
-        </div>
-      ))}
-      <div className="flex gap-2">
-        <Button size="sm" icon={<Plus className="size-3.5" aria-hidden />} onClick={() => onChange([...media, { name: "新媒体", level: "other", aliases: [], domains: [], accounts: [], enabled: true }])}>
-          添加媒体
-        </Button>
-        <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" aria-hidden />} onClick={() => confirm("恢复为默认媒体库？自己加的媒体和修改会丢失。") && onChange(defaults)}>
-          恢复默认
-        </Button>
-      </div>
     </div>
   );
 }
@@ -124,6 +58,12 @@ export function TibetSettingsPage() {
   const setRules = (patch: Partial<TibetSettings["rules"]>) => setDraft({ ...draft, rules: { ...r, ...patch } });
   const setReport = (patch: Partial<TibetSettings["report"]>) => setDraft({ ...draft, report: { ...rep, ...patch } });
   const save = async () => {
+    // 服务端会悄悄丢掉没名称、重名的媒体和没账号名的账号，先拦下来
+    const problem = mediaProblems(draft.media)[0];
+    if (problem) {
+      toast(`官方媒体库：${problem.text}`, "error");
+      return;
+    }
     setBusy(true);
     try {
       const next = await api.put<TibetSettings>("/api/tibet/settings", draft);
@@ -270,8 +210,7 @@ export function TibetSettingsPage() {
       </Panel>
 
       <Panel title="官方媒体库">
-        <p className="mb-3 max-w-[62em] text-[14px] text-ink-2">识别「发布媒体」：原文链接的域名属于某家媒体，或作者 / 账号名等于（或以之开头）某个名称。专报按这里的媒体统计；需求点名的六家默认在最前面。</p>
-        <MediaTable media={draft.media} onChange={(m) => setDraft({ ...draft, media: m })} defaults={data.defaultMedia} />
+        <MediaLibrary media={draft.media} onChange={(m) => setDraft({ ...draft, media: m })} defaults={data.defaultMedia} />
       </Panel>
 
       <Panel title="自定义地市词">

@@ -1058,8 +1058,20 @@ export function isMediaLevel(v: unknown): v is MediaLevel {
 export type MediaAccount = { platform: Platform; name: string; uid?: string };
 
 /**
+ * 从微博 uid 或主页链接里取出 uid：weibo.com/u/123…、weibo.com/123…（也认博文链接里的作者）、
+ * m.weibo.cn/u/123…、m.weibo.cn/profile/123…、weibo.com/p/100505123…。
+ * 个性域名（weibo.com/rmrb）、博文详情（m.weibo.cn/status/…）和别的网址里看不出 uid，返回空串；不是网址的取其中的数字。
+ */
+export function weiboUidOf(text: string): string {
+  const t = String(text ?? "").trim();
+  if (/^(?:https?:)?\/\/|^www\.|weibo\.(?:com|cn)\//i.test(t)) return /weibo\.(?:com|cn)\/(?:u\/|profile\/|p\/100505)?(\d{5,20})(?:[/?#]|$)/i.exec(t)?.[1] ?? "";
+  return t.replace(/\D/g, "").slice(0, 20);
+}
+
+/**
  * 官方媒体库的一项：一家媒体（媒体集团）在各平台、各网站的名称。
- * aliases：账号名 / 来源名（作者或来源等于它、或以它开头即算这家媒体）；domains：官网、客户端、数字报的域名。
+ * aliases：不限平台的名称（网站名、来源名……），accounts：标明平台的账号，两者的名称都用来识别（作者或来源等于它、或以它开头即算这家媒体，
+ * 不区分平台），设置页的账号表把两者合在一张表里，「不限平台」的行就是 aliases；domains：官网、客户端、数字报的域名。
  */
 export type MediaEntry = { name: string; level: MediaLevel; aliases: string[]; domains: string[]; accounts: MediaAccount[]; enabled: boolean };
 
