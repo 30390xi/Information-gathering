@@ -375,7 +375,7 @@ const TONE_FILL: Record<Tone, string> = {
   positive: "bg-pos text-white",
   neutral: "bg-neu text-ink",
   negative: "bg-neg text-white",
-  pending: "bg-pend text-ink-2",
+  pending: "bg-pend text-on-pend",
   irrelevant: "border border-line-strong text-ink-3",
 };
 
