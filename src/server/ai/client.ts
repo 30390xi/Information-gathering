@@ -106,6 +106,18 @@ export async function chatCompletion(
   return { content, model: data.model ?? s.model, usage, ms: Date.now() - t0 };
 }
 
+function isValidTestReply(content: string): boolean {
+  if (/"ok"\s*:\s*true/i.test(content)) return true;
+  const m = /\{[\s\S]*\}/.exec(content);
+  if (!m) return false;
+  try {
+    const obj = JSON.parse(m[0]) as Record<string, unknown>;
+    return Boolean(obj && typeof obj === "object" && !Array.isArray(obj) && "ok" in obj && obj.ok !== false);
+  } catch {
+    return false;
+  }
+}
+
 /** 设置页的「测试连接」：发一条最小请求，确认地址、密钥、模型和 JSON 模式都可用。 */
 export async function testAi(s: AiConnection): Promise<{ ok: boolean; model: string; ms: number; reply: string }> {
   let r: ChatResult;
@@ -113,12 +125,12 @@ export async function testAi(s: AiConnection): Promise<{ ok: boolean; model: str
     r = await chatCompletion(
       s,
       { system: "你是接口连通性测试助手。只输出 JSON。", user: '请原样输出：{"ok":true}' },
-      { maxTokens: 50, signal: AbortSignal.timeout(Math.min(s.timeoutSec, 60) * 1000) },
+      { maxTokens: 256, signal: AbortSignal.timeout(Math.min(s.timeoutSec, 60) * 1000) },
     );
   } catch (err) {
     recordAiUsage({ purpose: "test", model: s.model, usage: usageOfError(err), ok: false });
     throw err;
   }
   recordAiUsage({ purpose: "test", model: s.model, usage: r.usage, ok: true });
-  return { ok: /"ok"\s*:\s*true/.test(r.content), model: r.model, ms: r.ms, reply: r.content.slice(0, 200) };
+  return { ok: isValidTestReply(r.content), model: r.model, ms: r.ms, reply: r.content.slice(0, 200) };
 }

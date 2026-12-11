@@ -12,7 +12,7 @@
 import { all, get, nowIso, parseJson, run } from "../db.ts";
 import { aiBlockedText, aiReady, aiUsedToday, getAiGlobals } from "../settings.ts";
 import { chatCompletionFor, transportFromCaller, usableChain, type LegacyAiCaller } from "./router.ts";
-import { isCooling } from "./health.ts";
+import { isCooling, markOk } from "./health.ts";
 import { getProject, type ProjectRow } from "../collect/projects.ts";
 import { entryHighlightWords, isExpression, queriesFromKeywords } from "../collect/matcher.ts";
 import { compileTerm, makeSnippet, type CompiledTerm } from "../lib/text.ts";
@@ -317,7 +317,7 @@ async function analyzeBatch(project: ProjectRow, rows: PendingRow[]): Promise<bo
         purpose: "sentiment",
         items: rows.length,
         // 每条结论约 150–200 个 token，按批量留足余量（有的模型不接受过大的 max_tokens）
-        maxTokens: 300 + 260 * rows.length,
+        maxTokens: Math.max(4096, 1000 + 400 * rows.length),
         parse: (content) => parseVerdicts(content, rows.map((_, i) => i)),
         transport: caller ? transportFromCaller(caller) : undefined,
         label: `（项目「${project.name}」）`,
@@ -437,6 +437,18 @@ export function stopAiWorker(): void {
 
 export function pendingAiCount(): number {
   return get<{ n: number }>("SELECT COUNT(*) AS n FROM mentions WHERE ai_status = 'pending' AND deleted_at IS NULL")?.n ?? 0;
+}
+
+/** 单次解除失败退避等待与模型冷却，立刻触发一轮研判 */
+export function retryPendingNow(): { cleared: number; pending: number } {
+  const cleared = run(
+    "UPDATE mentions SET ai_next_at = NULL, updated_at = ? WHERE ai_status = 'pending' AND deleted_at IS NULL AND ai_next_at IS NOT NULL",
+    nowIso(),
+  ).changes;
+  for (const p of usableChain("sentiment")) markOk(p.id);
+  const pending = pendingAiCount();
+  if (pending > 0) kickAi();
+  return { cleared, pending };
 }
 
 /** 重新研判：清掉 AI 结论（人工校正保留），重新排队。since：只排发布时间在这之后的（改了研判口径后重判最近几天）。 */

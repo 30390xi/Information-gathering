@@ -276,7 +276,7 @@ function parseAiOut(content: string): AiOut {
 async function callAi(kind: ReportKind, payload: unknown): Promise<{ data: AiOut; model: string }> {
   const r = await chatCompletionFor("report", { system: `${SYSTEM_BASE}\n\n${SCHEMA[kind]}`, user: JSON.stringify(payload) }, {
     purpose: "brief",
-    maxTokens: 4000,
+    maxTokens: 8192,
     minTimeoutSec: 120,
     parse: parseAiOut,
     transport: aiCaller ? transportFromCaller(aiCaller) : undefined,

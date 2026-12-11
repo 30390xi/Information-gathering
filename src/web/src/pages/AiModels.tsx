@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, CircleCheck, CircleX, Copy, Pencil, PlugZap, Plus, Trash2, TriangleAlert, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CircleCheck, CircleX, Copy, Pencil, PlugZap, Plus, RefreshCw, Trash2, TriangleAlert, X } from "lucide-react";
 import type { AiProfileHealth, AiProfileMutation, AiProfileView, AiScene, AiSettingsView, AiTestResult } from "../../../shared/types.ts";
 import { AI_MAX_CHAIN, AI_MAX_PROFILES, AI_SCENES, AI_SCENE_TEXT } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
@@ -30,16 +30,40 @@ export function AiSection({
   health: AiProfileHealth[] | null;
   onSaved: () => void;
 }) {
+  const toast = useToast();
   const [view, setView] = useState(initial);
+  const [retrying, setRetrying] = useState(false);
   useEffect(() => setView(initial), [initial]);
   const healthMap: HealthMap = new Map((health ?? view.health).map((h) => [h.id, h]));
   const changed = (next: AiSettingsView) => {
     setView(next);
     onSaved();
   };
+  const retryNow = async () => {
+    setRetrying(true);
+    try {
+      const r = await api.post<{ cleared: number; pending: number }>("/api/ai/retry-pending");
+      toast(r.cleared > 0 ? `已解除 ${r.cleared} 条退避等待，正在立即研判` : r.pending > 0 ? `已触发立即研判（待处理 ${r.pending} 条）` : "当前没有待研判记录");
+      onSaved();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setRetrying(false);
+    }
+  };
   return (
     <section id="ai" className="scroll-mt-20 space-y-6">
       {blockReason && pending > 0 && <ErrorNote message={`${blockReason}。现在有 ${pending} 条舆情在等待研判，配置好后会自动处理。`} />}
+      {pending > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-panel px-4 py-2.5 text-[13px]">
+          <span className="text-ink-2">
+            当前有 <strong className="tnum font-semibold text-ink">{fmtNum(pending)}</strong> 条舆情正在等待研判（含失败退避重试中的记录）。
+          </span>
+          <Button size="sm" busy={retrying} icon={<RefreshCw className="size-3.5" aria-hidden />} onClick={() => void retryNow()}>
+            立即重试（解除等待）
+          </Button>
+        </div>
+      )}
       <SceneCard view={view} health={healthMap} onSaved={changed} />
       <ProfileList view={view} presets={presets} health={healthMap} onChanged={changed} />
       <AiUsagePanel models={usageTags(view)} />

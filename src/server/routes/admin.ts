@@ -4,7 +4,7 @@
 import type { Context, Hono } from "hono";
 import { authRequired, checkPassword, clientIp, createApiKey, deleteApiKey, endSession, isLoggedIn, listApiKeys, loginLimiter, refreshSession, revokeApiKey, startSession } from "../auth.ts";
 import { displayBoard, parseProjectIds } from "../display.ts";
-import { aiBlockReason, kickAi, pendingAiCount, promptPreview, reanalyzeEstimate, requeueMentions } from "../ai/sentiment.ts";
+import { aiBlockReason, kickAi, pendingAiCount, promptPreview, reanalyzeEstimate, requeueMentions, retryPendingNow } from "../ai/sentiment.ts";
 import { testAi } from "../ai/client.ts";
 import { healthOf, markOk } from "../ai/health.ts";
 import { aiUsageStats, deleteAiModelUsage } from "../ai/usage.ts";
@@ -584,6 +584,8 @@ export function registerAdminRoutes(app: Hono): void {
   });
 
   app.get("/api/ai/usage", (c) => c.json(aiUsageStats(Number(c.req.query("days") ?? 7))));
+
+  app.post("/api/ai/retry-pending", (c) => c.json({ ok: true, ...retryPendingNow() }));
 
   app.delete("/api/ai/usage/model", (c) => {
     const model = (c.req.query("model") ?? "").trim();

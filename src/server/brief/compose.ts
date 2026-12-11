@@ -434,7 +434,7 @@ export function parseAiBrief(content: string, candidates: number): AiBrief {
 async function callAi(system: string, user: string, candidates: number): Promise<{ ai: AiBrief; model: string }> {
   const r = await chatCompletionFor("report", { system, user }, {
     purpose: "brief",
-    maxTokens: 2000,
+    maxTokens: 4096,
     parse: (content) => parseAiBrief(content, candidates),
     transport: aiCaller ? transportFromCaller(aiCaller) : undefined,
     label: "（简报）",
