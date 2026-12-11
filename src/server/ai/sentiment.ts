@@ -52,7 +52,7 @@ export function setAiCallerForTest(fn: AiCaller | null): void {
 
 const RETRY_MINUTES = [1, 5, 15, 60];
 const CONTENT_WAIT_MS = 20 * 60_000;
-const TEXT_LEN = 700;
+const TEXT_LEN = 3000;
 
 /* ------------------------------------------------------------------ *
  * 提示词
