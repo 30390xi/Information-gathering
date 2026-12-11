@@ -360,6 +360,10 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX IF NOT EXISTS idx_backfills_status ON backfills(status, id);
   `,
+  /* v10：项目的 AI 研判口径。ai_role 替换默认的「文旅项目舆情分析员」角色，ai_prompt 是补充研判口径（例如某个词在本项目里指什么）；都留空时提示词与以前一样 */ `
+  ALTER TABLE projects ADD COLUMN ai_role TEXT NOT NULL DEFAULT '';
+  ALTER TABLE projects ADD COLUMN ai_prompt TEXT NOT NULL DEFAULT '';
+  `,
 ];
 
 export function dbPath(): string {

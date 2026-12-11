@@ -8,7 +8,7 @@ import { listSources } from "./sources.ts";
 import { cleanBlocklist } from "./blocklist.ts";
 import { cleanReviewPages } from "./review-pages.ts";
 import { runningProjects } from "./state.ts";
-import type { DailyBucket, ProjectInput, ProjectView } from "../../shared/types.ts";
+import { AI_PROMPT_MAX, AI_ROLE_MAX, cleanAiPrompt, cleanAiRole, type DailyBucket, type ProjectInput, type ProjectView } from "../../shared/types.ts";
 
 export type ProjectRow = ProjectInput & {
   id: number;
@@ -35,6 +35,8 @@ type DbProject = {
   review_pages: string;
   interval_hours: number;
   ai_enabled: number;
+  ai_role: string;
+  ai_prompt: string;
   enabled: number;
   next_run_at: string | null;
   last_run_at: string | null;
@@ -60,6 +62,8 @@ function toRow(r: DbProject): ProjectRow {
     reviewPages: parseJson<string[]>(r.review_pages, []),
     intervalHours: r.interval_hours,
     aiEnabled: r.ai_enabled === 1,
+    aiRole: r.ai_role ?? "",
+    aiPrompt: r.ai_prompt ?? "",
     enabled: r.enabled === 1,
     nextRunAt: r.next_run_at,
     lastRunAt: r.last_run_at,
@@ -101,6 +105,23 @@ export function effectiveQueries(p: Pick<ProjectInput, "searchQueries" | "keywor
  * 校验与写入
  * ------------------------------------------------------------------ */
 
+/** 研判角色、补充提示词：整理空白；超长直接报错（截断会把一条口径截成半句） */
+function promptText(v: unknown, prev: string | undefined, max: number, label: string, clean: (v: string) => string): string {
+  if (v === undefined) return prev ?? "";
+  if (v !== null && typeof v !== "string") throw new Error(`${label}必须是文字`);
+  const text = clean(v ?? "");
+  if (text.length > max) throw new Error(`${label}最多 ${max} 字（现在 ${text.length} 字）`);
+  return text;
+}
+
+/** 研判角色与补充提示词（保存项目、预览提示词共用）；没传的沿用 prev */
+export function aiFieldsOf(raw: Record<string, unknown>, prev?: Pick<ProjectInput, "aiRole" | "aiPrompt">): Pick<ProjectInput, "aiRole" | "aiPrompt"> {
+  return {
+    aiRole: promptText(raw.aiRole, prev?.aiRole, AI_ROLE_MAX, "研判角色", cleanAiRole),
+    aiPrompt: promptText(raw.aiPrompt, prev?.aiPrompt, AI_PROMPT_MAX, "AI 研判补充提示词", cleanAiPrompt),
+  };
+}
+
 export function validateProjectInput(raw: Record<string, unknown>, prev?: ProjectRow): ProjectInput {
   const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 40) : prev?.name ?? "";
   if (!name) throw new Error("请填写项目名称");
@@ -127,6 +148,7 @@ export function validateProjectInput(raw: Record<string, unknown>, prev?: Projec
     reviewPages: raw.reviewPages === undefined && prev ? prev.reviewPages : cleanReviewPages(raw.reviewPages),
     intervalHours: Number.isFinite(hours) ? Math.min(Math.max(hours, 1), 168) : 5,
     aiEnabled: raw.aiEnabled === undefined ? prev?.aiEnabled ?? true : Boolean(raw.aiEnabled),
+    ...aiFieldsOf(raw, prev),
     enabled: raw.enabled === undefined ? prev?.enabled ?? true : Boolean(raw.enabled),
   };
 }
@@ -146,6 +168,8 @@ function bindInput(p: ProjectInput): (string | number)[] {
     JSON.stringify(p.reviewPages),
     p.intervalHours,
     p.aiEnabled ? 1 : 0,
+    p.aiRole,
+    p.aiPrompt,
     p.enabled ? 1 : 0,
   ];
 }
@@ -154,8 +178,8 @@ export function createProject(input: ProjectInput): ProjectRow {
   const now = nowIso();
   const r = run(
     `INSERT INTO projects (name, description, keywords, must_words, exclude_words, search_queries, source_ids, excluded_source_ids,
-       blocked_authors, blocked_domains, review_pages, interval_hours, ai_enabled, enabled, next_run_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       blocked_authors, blocked_domains, review_pages, interval_hours, ai_enabled, ai_role, ai_prompt, enabled, next_run_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ...bindInput(input),
     // 新项目尽快跑第一轮
     input.enabled ? now : null,
@@ -177,7 +201,8 @@ export function updateProject(id: number, input: ProjectInput): ProjectRow {
   }
   run(
     `UPDATE projects SET name = ?, description = ?, keywords = ?, must_words = ?, exclude_words = ?, search_queries = ?, source_ids = ?,
-       excluded_source_ids = ?, blocked_authors = ?, blocked_domains = ?, review_pages = ?, interval_hours = ?, ai_enabled = ?, enabled = ?, next_run_at = ?, updated_at = ?
+       excluded_source_ids = ?, blocked_authors = ?, blocked_domains = ?, review_pages = ?, interval_hours = ?, ai_enabled = ?, ai_role = ?, ai_prompt = ?,
+       enabled = ?, next_run_at = ?, updated_at = ?
      WHERE id = ?`,
     ...bindInput(input),
     next,

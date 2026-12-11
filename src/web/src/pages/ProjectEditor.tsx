@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { Plus, Trash2, TriangleAlert } from "lucide-react";
-import type { ProjectInput, ProjectView, SourceView } from "../../../shared/types.ts";
-import { PLATFORM_LABEL, sourceKindText } from "../../../shared/types.ts";
+import { Eye, Plus, Trash2, TriangleAlert } from "lucide-react";
+import type { AiPromptPreview, ProjectInput, ProjectView, ReanalyzeEstimate, SourceView } from "../../../shared/types.ts";
+import { AI_PROMPT_MAX, AI_ROLE_MAX, DEFAULT_AI_ROLE, PLATFORM_LABEL, cleanAiPrompt, cleanAiRole, sourceKindText } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
 import { useApi, useDebounced } from "../lib/hooks.ts";
 import { fmtTime } from "../lib/format.ts";
@@ -27,6 +27,8 @@ const EMPTY: ProjectInput = {
   reviewPages: [],
   intervalHours: 5,
   aiEnabled: true,
+  aiRole: "",
+  aiPrompt: "",
   enabled: true,
 };
 
@@ -85,6 +87,8 @@ export function ProjectEditor({ id }: { id: number | null }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  /** 研判口径改了以后，保存时重新研判最近几天（0 = 不重判） */
+  const [rejudgeDays, setRejudgeDays] = useState(0);
 
   useEffect(() => {
     if (id && existing.data && !form) {
@@ -103,6 +107,8 @@ export function ProjectEditor({ id }: { id: number | null }) {
         reviewPages: p.reviewPages,
         intervalHours: p.intervalHours,
         aiEnabled: p.aiEnabled,
+        aiRole: p.aiRole,
+        aiPrompt: p.aiPrompt,
         enabled: p.enabled,
       });
     }
@@ -128,6 +134,10 @@ export function ProjectEditor({ id }: { id: number | null }) {
   }, [ruleKey]);
 
   const set = <K extends keyof ProjectInput>(key: K, value: ProjectInput[K]) => setForm((f) => (f ? { ...f, [key]: value } : f));
+  // 和服务端保存时的整理方式一致，只多打了空格、空行不算改动
+  const aiChanged = Boolean(
+    id && form && existing.data && (cleanAiRole(form.aiRole) !== existing.data.aiRole || cleanAiPrompt(form.aiPrompt) !== existing.data.aiPrompt),
+  );
 
   const publicSources = useMemo(() => (sources.data ?? []).filter((s) => s.scope === "public"), [sources.data]);
   const projectSources = useMemo(() => (sources.data ?? []).filter((s) => s.scope === "project"), [sources.data]);
@@ -142,8 +152,20 @@ export function ProjectEditor({ id }: { id: number | null }) {
       // 点评页面边输边存的是原样的几行，保存时去掉空行
       const body = { ...form, reviewPages: form.reviewPages.map((u) => u.trim()).filter(Boolean) };
       const saved = id ? await api.put<ProjectView & { rematched?: number }>(`/api/projects/${id}`, body) : await api.post<ProjectView>("/api/projects", body);
+      let requeued = 0;
+      if (id && aiChanged && form.aiEnabled && rejudgeDays > 0) {
+        try {
+          requeued = (await api.post<{ queued: number }>(`/api/projects/${id}/reanalyze`, { days: rejudgeDays })).queued;
+        } catch (err) {
+          toast(`已保存，但重新研判没有排上：${err instanceof Error ? err.message : String(err)}`, "error");
+        }
+      }
       void reloadProjects();
-      toast(id ? (saved && "rematched" in saved && saved.rematched ? `已保存，按新规则补录了 ${saved.rematched} 条` : "已保存") : "项目已创建，正在采集第一轮");
+      const notes = [
+        saved && "rematched" in saved && saved.rematched ? `按新规则补录了 ${saved.rematched} 条` : "",
+        requeued ? `${requeued} 条按新口径重新排队研判` : "",
+      ].filter(Boolean);
+      toast(id ? ["已保存", ...notes].join("，") : "项目已创建，正在采集第一轮");
       navigate(`/p/${saved.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -331,6 +353,7 @@ export function ProjectEditor({ id }: { id: number | null }) {
                 )}
               </div>
             </div>
+            <AiJudgeFields form={form} set={set} projectId={id} changed={aiChanged} rejudgeDays={rejudgeDays} setRejudgeDays={setRejudgeDays} />
           </Panel>
 
           {error && <ErrorNote message={error} />}
@@ -407,6 +430,129 @@ export function ProjectEditor({ id }: { id: number | null }) {
         }
       >
         <p className="text-ink-2">项目下已采集的舆情、AI 研判和人工校正都会一起删除，不能恢复。只是暂时不想采集的话，可以在「采集与研判」里停用项目。</p>
+      </Dialog>
+    </div>
+  );
+}
+
+const PROMPT_PLACEHOLDER = [
+  "一行一条，写清楚「什么情况 → 怎么判」，例如：",
+  "「阿里」指西藏阿里地区，只讲阿里巴巴、阿里云等企业的内容判为不相关",
+  "游客高反、受困的报道，重点是景区救援处置得当的，按偏正面（4 分）",
+  "游客讨论门票、索道涨价，即使语气平和也按偏负面（2 分）",
+].join("\n");
+
+/** 「采集与研判」里的 AI 研判口径：研判角色、补充提示词、查看完整提示词；改了口径可以顺带重判最近几天 */
+function AiJudgeFields({
+  form,
+  set,
+  projectId,
+  changed,
+  rejudgeDays,
+  setRejudgeDays,
+}: {
+  form: ProjectInput;
+  set: <K extends keyof ProjectInput>(key: K, value: ProjectInput[K]) => void;
+  projectId: number | null;
+  changed: boolean;
+  rejudgeDays: number;
+  setRejudgeDays: (days: number) => void;
+}) {
+  const [preview, setPreview] = useState<AiPromptPreview | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const showRejudge = Boolean(projectId) && changed && form.aiEnabled;
+  const estimate = useApi<ReanalyzeEstimate>(showRejudge ? `/api/projects/${projectId}/reanalyze-estimate` : null);
+  const chosen = estimate.data?.windows.find((w) => w.days === rejudgeDays);
+  const remaining = estimate.data?.remainingToday;
+
+  const openPreview = async () => {
+    setPreviewOpen(true);
+    setPreview(null);
+    setPreviewError(null);
+    try {
+      setPreview(
+        await api.post<AiPromptPreview>("/api/ai/prompt-preview", {
+          projectId,
+          name: form.name,
+          description: form.description,
+          keywords: form.keywords,
+          aiRole: form.aiRole,
+          aiPrompt: form.aiPrompt,
+        }),
+      );
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <div className="mt-5 border-t border-line pt-4">
+      <h3 className="text-[14px] font-semibold">AI 研判口径（可选）</h3>
+      <p className="mt-1 mb-4 text-[13px] leading-relaxed text-ink-2">
+        默认按文旅舆情分析员的通用口径判断相关性、打分。关键词有歧义，或者这个项目有自己的判断标准时，在这里告诉 AI。只影响 AI 研判，不影响采集和关键词匹配。
+        {!form.aiEnabled && <span className="text-ink-3">（AI 研判已关闭，打开后生效）</span>}
+      </p>
+      <div className="space-y-4">
+        <Field
+          label="研判角色"
+          hint="留空用默认角色。非文旅项目可以改，例如「你是电竞行业的舆情分析员，熟悉 KPL 职业联赛的选手和战队」。只替换开头这一句，研判要求和输出格式不变。"
+        >
+          <input className="field" value={form.aiRole} onChange={(e) => set("aiRole", e.target.value)} placeholder={DEFAULT_AI_ROLE} maxLength={AI_ROLE_MAX} />
+        </Field>
+        <Field
+          label="补充提示词"
+          hint={
+            <>
+              与通用研判要求冲突时，AI 以这里为准。项目说明写「这是什么」，这里写「怎么判」。在详情里改分、标为无关也会起作用：最近的人工校正会作为例子一起交给 AI。
+              <span className="tnum ml-2">
+                {form.aiPrompt.length} / {AI_PROMPT_MAX}
+              </span>
+            </>
+          }
+        >
+          <textarea className="field text-[13px]" rows={4} value={form.aiPrompt} onChange={(e) => set("aiPrompt", e.target.value)} placeholder={PROMPT_PLACEHOLDER} maxLength={AI_PROMPT_MAX} />
+        </Field>
+        <Button size="sm" variant="ghost" icon={<Eye className="size-3.5" aria-hidden />} onClick={() => void openPreview()}>
+          查看发给 AI 的完整提示词
+        </Button>
+      </div>
+
+      {showRejudge && (
+        <div className="mt-4 rounded-md border border-btn/40 bg-sign-wash/50 px-3 py-2.5 text-[13px]">
+          <label className="flex flex-wrap items-center gap-2">
+            <span>口径有改动，已研判的内容不会自动改。保存后重新研判：</span>
+            <select className="field !w-auto !py-1 text-[13px]" value={rejudgeDays} onChange={(e) => setRejudgeDays(Number(e.target.value))}>
+              <option value={0}>不重新研判（只影响之后的内容）</option>
+              {(estimate.data?.windows ?? []).map((w) => (
+                <option key={w.days} value={w.days} disabled={!w.count}>
+                  最近 {w.days === 1 ? "24 小时" : `${w.days} 天`}（{w.count} 条）
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="mt-1.5 text-ink-3">
+            按发布时间算，人工校正过的结论不受影响。
+            {remaining === null
+              ? "AI 还没配置好，排上的内容等配置好后再研判。"
+              : remaining !== undefined && (chosen && chosen.count > remaining ? `今天还能研判 ${remaining} 条，超出的明天自动继续，新采集的内容优先。` : `今天还能研判 ${remaining} 条。`)}
+          </p>
+        </div>
+      )}
+
+      <Dialog open={previewOpen} onClose={() => setPreviewOpen(false)} title="发给 AI 的系统提示词" width={760}>
+        {previewError ? (
+          <ErrorNote message={previewError} />
+        ) : !preview ? (
+          <Spinner />
+        ) : (
+          <div>
+            <p className="mb-3 text-[13px] leading-relaxed text-ink-2">
+              按表单里当前（还没保存）的内容生成，每批研判都发这一段{preview.examples > 0 ? `，含最近 ${preview.examples} 条人工校正的例子` : ""}。每条内容的平台、来源、标题、正文片段和热门评论另外发送。
+            </p>
+            <pre className="rounded-md bg-sunken p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap">{preview.system}</pre>
+          </div>
+        )}
       </Dialog>
     </div>
   );

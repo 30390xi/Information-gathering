@@ -223,7 +223,32 @@ export type ProjectInput = {
   reviewPages: string[];
   intervalHours: number;
   aiEnabled: boolean;
+  /** AI 研判角色（可选）：替换默认的「文旅项目舆情分析员」，留空用默认。只换这一句，研判要求和输出格式不变 */
+  aiRole: string;
+  /** AI 研判补充提示词（可选）：本项目特有的口径，例如某个词在本项目里指什么、哪类内容算不相关、打分怎么把握。与通用要求冲突时以它为准 */
+  aiPrompt: string;
   enabled: boolean;
+};
+
+/** 研判提示词的默认角色（项目没填「研判角色」时用） */
+export const DEFAULT_AI_ROLE = "你是文旅项目（景区、度假区、文旅企业等）的舆情分析员。";
+export const AI_ROLE_MAX = 200;
+export const AI_PROMPT_MAX = 1000;
+
+/** 研判角色、补充提示词的整理方式（服务端保存、前端判断「有没有改」共用）：角色压成一行；提示词统一换行、去掉行尾空白和多余空行 */
+export function cleanAiRole(v: string): string {
+  return v.replace(/\s+/g, " ").trim();
+}
+export function cleanAiPrompt(v: string): string {
+  return v.replace(/\r\n?/g, "\n").replace(/[ \t\u3000]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** 项目设置里「AI 研判口径」的辅助数据：实际发给模型的系统提示词，以及按新口径重新研判各时间段要处理的条数 */
+export type AiPromptPreview = { system: string; examples: number };
+export type ReanalyzeEstimate = {
+  windows: { days: number; count: number }[];
+  /** 今天还能研判多少条（每日上限 − 今天已研判）；AI 没配好时为 null */
+  remainingToday: number | null;
 };
 
 export type DailyBucket = { day: string; positive: number; neutral: number; negative: number; pending: number };

@@ -4,7 +4,7 @@
 import type { Context, Hono } from "hono";
 import { authRequired, checkPassword, clientIp, createApiKey, deleteApiKey, endSession, isLoggedIn, listApiKeys, loginLimiter, refreshSession, revokeApiKey, startSession } from "../auth.ts";
 import { displayBoard, parseProjectIds } from "../display.ts";
-import { aiBlockReason, pendingAiCount, requeueMentions } from "../ai/sentiment.ts";
+import { aiBlockReason, pendingAiCount, promptPreview, reanalyzeEstimate, requeueMentions } from "../ai/sentiment.ts";
 import { testAi } from "../ai/client.ts";
 import { aiUsageStats } from "../ai/usage.ts";
 import {
@@ -24,6 +24,7 @@ import {
   type AiSettingsPatch,
 } from "../settings.ts";
 import {
+  aiFieldsOf,
   createProject,
   deleteProject,
   getProject,
@@ -37,6 +38,7 @@ import { createSource, deleteSource, getSource, listSources, sourceMode, toSourc
 import { createManualMention, previewManual } from "../collect/manual.ts";
 import { addToBlocklist, cleanBlocklist, findBlockedMentions, getGlobalBlocklist, purgeBlockedMentions, setGlobalBlocklist } from "../collect/blocklist.ts";
 import { previewRule, rematchProject, runFeed, runProject } from "../collect/runner.ts";
+import { RULE_LIMITS } from "../collect/matcher.ts";
 import { executeSearch, http as baseHttp, throttled } from "../collect/search/index.ts";
 import { fetchFeed, type ListConfig } from "../collect/fetchers.ts";
 import { pendingContentCount } from "../collect/content.ts";
@@ -290,7 +292,34 @@ export function registerAdminRoutes(app: Hono): void {
 
   app.post("/api/projects/:id/reanalyze", async (c) => {
     const b = await body(c);
+    // days：重新研判最近 N 天的全部内容（改了研判口径之后用）；不传时只重排研判失败、被跳过的
+    const days = Math.floor(Number(b.days));
+    if (Number.isFinite(days) && days > 0) {
+      const since = new Date(Date.now() - Math.min(days, 365) * 86_400_000).toISOString();
+      return c.json({ queued: requeueMentions({ projectId: idParam(c), since }) });
+    }
     return c.json({ queued: requeueMentions({ projectId: idParam(c), onlyFailed: b.onlyFailed !== false }) });
+  });
+
+  app.get("/api/projects/:id/reanalyze-estimate", (c) => {
+    const id = idParam(c);
+    return getProject(id) ? c.json(reanalyzeEstimate(id)) : fail(c, "项目不存在", 404);
+  });
+
+  /** 项目设置「查看发给 AI 的提示词」：按表单里还没保存的内容拼出系统提示词，不调用模型 */
+  app.post("/api/ai/prompt-preview", async (c) => {
+    try {
+      const b = await body(c);
+      const prev = Number(b.projectId) ? getProject(Number(b.projectId)) : null;
+      const str = (v: unknown, fallback: string, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : fallback);
+      const keywords = Array.isArray(b.keywords)
+        ? b.keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, RULE_LIMITS.entries)
+        : prev?.keywords ?? [];
+      const draft = { name: str(b.name, prev?.name ?? "", 40), description: str(b.description, prev?.description ?? "", 500), keywords, ...aiFieldsOf(b, prev ?? undefined) };
+      return c.json(promptPreview(draft, prev?.id ?? null));
+    } catch (err) {
+      return fail(c, err);
+    }
   });
 
   app.post("/api/projects/:id/read-all", (c) => c.json({ updated: markAllRead(idParam(c)) }));

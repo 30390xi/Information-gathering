@@ -5,6 +5,7 @@
  * 队列就是 mentions 表里 ai_status = 'pending' 的行：重启后接着做；失败按 1/5/15/60 分钟重试。
  * 新闻类内容会先等正文抓取（最多 20 分钟），拿到正文再判，准确得多。
  * 人工校正过的结论会作为示例带进提示词，越用越贴合口径。
+ * 项目可以替换默认的研判角色、写补充研判口径（项目设置 →「AI 研判口径」），都留空时提示词与以前一样。
  * 每次调用的 Token 用量记进 ai_usage（设置页的「AI 消耗与成本」）。
  */
 import { all, get, nowIso, parseJson, run } from "../db.ts";
@@ -12,9 +13,11 @@ import { aiReady, aiUsedToday, getAiSettings, type AiSettings } from "../setting
 import { chatCompletion, usageOfError } from "./client.ts";
 import { recordAiUsage, type TokenUsage } from "./usage.ts";
 import { getProject, type ProjectRow } from "../collect/projects.ts";
+import { entryHighlightWords, isExpression, queriesFromKeywords } from "../collect/matcher.ts";
 import { compileTerm, makeSnippet, type CompiledTerm } from "../lib/text.ts";
 import {
   CATEGORIES,
+  DEFAULT_AI_ROLE,
   PLATFORM_LABEL,
   PUBLISHER_LABEL,
   RISK_LABEL,
@@ -24,6 +27,8 @@ import {
   type Publisher,
   type Risk,
   type ItemComment,
+  type AiPromptPreview,
+  type ReanalyzeEstimate,
 } from "../../shared/types.ts";
 
 export type Verdict = {
@@ -52,14 +57,50 @@ const TEXT_LEN = 700;
  * 提示词
  * ------------------------------------------------------------------ */
 
-export function buildSystemPrompt(project: Pick<ProjectRow, "name" | "description" | "keywords">, examples: string[]): string {
+export type PromptProject = Pick<ProjectRow, "name" | "description" | "keywords"> & Partial<Pick<ProjectRow, "aiRole" | "aiPrompt">>;
+
+/** 研判角色：留空用默认；只写了「电竞行业的舆情分析员」这样半句的，补成「你是……。」 */
+export function roleSentence(role: string | undefined): string {
+  const r = (role ?? "").replace(/\s+/g, " ").trim();
+  if (!r) return DEFAULT_AI_ROLE;
+  const s = /^(你|您|作为|请|you\b)/i.test(r) ? r : `你是${r}`;
+  return /[。．.！!？?]$/.test(s) ? s : `${s}。`;
+}
+
+const PROMPT_KEYWORDS_LEN = 400;
+
+/**
+ * 提示词里列出的关键词。普通词原样列出（太多时只列前面一部分）；
+ * 关键词库生成的规则串一条就有几千字，原样放进去每批都要重复发送，还会冲淡研判要求，只说条数、举几个组合。
+ */
+export function keywordsForPrompt(keywords: string[], maxLen = PROMPT_KEYWORDS_LEN): string {
+  const plain = keywords.filter((k) => !isExpression(k));
+  const combos = keywords.filter((k) => isExpression(k));
+  const shown: string[] = [];
+  let len = 0;
+  for (const k of plain) {
+    if (shown.length && len + k.length > maxLen) break;
+    shown.push(k);
+    len += k.length + 1;
+  }
+  const parts: string[] = [];
+  if (shown.length) parts.push(shown.join("、") + (shown.length < plain.length ? ` 等 ${plain.length} 个` : ""));
+  if (combos.length) {
+    // 每条规则串举一个组合（几条规则串通常是同一套区域词 × 主题词分段拼的，各取第一个更有代表性）
+    const examples = [...new Set(combos.map((k) => queriesFromKeywords([k])[0]).filter((q): q is string => Boolean(q)))].slice(0, 4);
+    parts.push(`另有 ${combos.length} 条组合规则${examples.length ? `，例如 ${examples.map((q) => q.replace(/ /g, "+")).join("、")}` : ""}`);
+  }
+  return parts.join("；");
+}
+
+export function buildSystemPrompt(project: PromptProject, examples: string[]): string {
   const lines = [
-    "你是文旅项目（景区、度假区、文旅企业等）的舆情分析员。下面是监测项目的信息，以及系统按关键词采集到的若干条内容。请逐条研判，只输出 JSON。",
+    `${roleSentence(project.aiRole)}下面是监测项目的信息，以及系统按关键词采集到的若干条内容。请逐条研判，只输出 JSON。`,
     "",
     "【监测项目】",
     `名称：${project.name}`,
     `说明：${project.description || "（无）"}`,
-    `关键词：${project.keywords.join("、")}`,
+    `关键词：${keywordsForPrompt(project.keywords)}`,
     "",
     "【研判要求】",
     "1. relevant：内容是否确实在说这个项目。同名但指别的地方或事物、只是顺带罗列地名、与项目无关的广告引流，判 false。",
@@ -80,6 +121,10 @@ export function buildSystemPrompt(project: Pick<ProjectRow, "name" | "descriptio
     "平台为「点评」的是游客在携程等平台上对本项目的点评，rating 是游客自己打的分（满分 5 分）：情感以点评内容为准、参考打分，1–2 分的通常是差评；publisher 一般是 user。",
     "平台为「投诉」的是消费者在黑猫投诉等平台上的投诉，正文开头写了投诉对象和诉求：投诉对象是本项目（或本项目的票务、索道、酒店等经营方）时，score 一般为 1–2，risk 至少 medium；只是顺带提到本项目的，按实际关系判断相关性。",
   ];
+  const extra = project.aiPrompt?.trim();
+  if (extra) {
+    lines.push("", "【本项目的补充研判口径】（项目方填写。判断相关性、打分时优先遵循，与上面的要求冲突时以这里为准；输出格式不变）", extra);
+  }
   if (examples.length) {
     lines.push("", "【人工校正过的例子】（遇到类似内容请参照这个口径）", ...examples.map((e) => `- ${e}`));
   }
@@ -131,8 +176,16 @@ function commentLines(raw: string | undefined): string[] {
   return out;
 }
 
+const termCache = new Map<number, { at: string; terms: CompiledTerm[] }>();
+
+/** 截取正文片段时对准的词：「九寨沟+门票」拆成两个词；规则串取其中要出现的词（原来整串当一个词，永远对不上，长文只能取开头） */
 function projectTerms(p: ProjectRow): CompiledTerm[] {
-  return p.keywords.flatMap((k) => k.split(/[+＋]/)).map((t) => compileTerm(t)).filter((t): t is CompiledTerm => Boolean(t));
+  const hit = termCache.get(p.id);
+  if (hit && hit.at === p.updatedAt) return hit.terms;
+  const words = new Set(p.keywords.flatMap((k) => entryHighlightWords(k)));
+  const terms = [...words].map((t) => compileTerm(t)).filter((t): t is CompiledTerm => Boolean(t));
+  termCache.set(p.id, { at: p.updatedAt, terms });
+  return terms;
 }
 
 function beijingTime(iso: string): string {
@@ -377,8 +430,8 @@ export function pendingAiCount(): number {
   return get<{ n: number }>("SELECT COUNT(*) AS n FROM mentions WHERE ai_status = 'pending' AND deleted_at IS NULL")?.n ?? 0;
 }
 
-/** 重新研判：清掉 AI 结论（人工校正保留），重新排队。 */
-export function requeueMentions(where: { mentionId?: number; ids?: number[]; projectId?: number; onlyFailed?: boolean }): number {
+/** 重新研判：清掉 AI 结论（人工校正保留），重新排队。since：只排发布时间在这之后的（改了研判口径后重判最近几天）。 */
+export function requeueMentions(where: { mentionId?: number; ids?: number[]; projectId?: number; onlyFailed?: boolean; since?: string }): number {
   const clauses: string[] = ["deleted_at IS NULL"];
   const params: (string | number)[] = [];
   if (where.ids) {
@@ -394,6 +447,10 @@ export function requeueMentions(where: { mentionId?: number; ids?: number[]; pro
     clauses.push("project_id = ?");
     params.push(where.projectId);
   }
+  if (where.since) {
+    clauses.push("published_at >= ?");
+    params.push(where.since);
+  }
   if (where.onlyFailed) clauses.push("ai_status IN ('failed', 'skipped')");
   if (clauses.length < 2) return 0;
   const r = run(
@@ -403,4 +460,29 @@ export function requeueMentions(where: { mentionId?: number; ids?: number[]; pro
   );
   if (r.changes) kickAi();
   return r.changes;
+}
+
+export const REANALYZE_WINDOWS = [1, 3, 7, 30];
+
+/** 改了研判口径后「重新研判最近 N 天」各要处理多少条，以及今天还剩多少研判额度 */
+export function reanalyzeEstimate(projectId: number, now = Date.now()): ReanalyzeEstimate {
+  const cuts = REANALYZE_WINDOWS.map((d) => new Date(now - d * 86_400_000).toISOString());
+  const row = get<Record<string, number | null>>(
+    `SELECT ${cuts.map((_, i) => `SUM(CASE WHEN published_at >= ? THEN 1 ELSE 0 END) AS d${i}`).join(", ")}
+       FROM mentions WHERE project_id = ? AND deleted_at IS NULL AND published_at >= ?`,
+    ...cuts,
+    projectId,
+    cuts[cuts.length - 1]!,
+  );
+  const s = getAiSettings();
+  return {
+    windows: REANALYZE_WINDOWS.map((days, i) => ({ days, count: Number(row?.[`d${i}`] ?? 0) })),
+    remainingToday: aiReady(s) ? Math.max(0, s.dailyLimit - aiUsedToday()) : null,
+  };
+}
+
+/** 项目设置里「查看发给 AI 的提示词」：用表单里还没保存的内容拼；已有项目带上它的人工校正示例 */
+export function promptPreview(project: PromptProject, projectId: number | null): AiPromptPreview {
+  const examples = projectId ? examplesFor(projectId) : [];
+  return { system: buildSystemPrompt(project, examples), examples: examples.length };
 }
