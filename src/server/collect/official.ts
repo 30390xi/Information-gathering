@@ -207,6 +207,35 @@ export function cancelBackfill(id: number): boolean {
   return run("UPDATE backfills SET status = 'cancelled', updated_at = ?, finished_at = ? WHERE id = ? AND status IN ('queued', 'running')", nowIso(), nowIso(), id).changes > 0;
 }
 
+/** 断点续跑：把失败或已取消的补采任务重新放进队列，从上次记录的 done / cursor 接着跑 */
+export function resumeBackfill(id: number): BackfillView {
+  const job = getBackfill(id);
+  if (!job) throw new Error("补采任务不存在");
+  if (job.status === "running" || job.status === "queued") throw new Error("该任务已经在运行或排队中");
+  if (job.status === "done") throw new Error("该任务已经完成");
+  const source = getSource(job.sourceId);
+  if (!source) throw new Error("信息源已删除");
+  if (source.type === "weibo_user") {
+    if (!getCookieHeader("weibo")) throw new Error("未配置微博 Cookie（在「系统设置 → 平台账号」粘贴）");
+    if (!weiboAccountsOf(source.config as unknown as WeiboUserConfig).length) throw new Error("这个信息源还没有可读取的微博账号（需要填 uid）");
+  }
+  if (get("SELECT 1 FROM backfills WHERE source_id = ? AND status IN ('queued', 'running') AND id != ?", job.sourceId, id)) {
+    throw new Error("这个信息源已经有一个补采任务在排队或进行中");
+  }
+  const total = Math.max(job.done, unitsOf(source, job.startDay, job.endDay));
+  run("UPDATE backfills SET status = 'queued', error = NULL, finished_at = NULL, total = ?, updated_at = ? WHERE id = ?", total, nowIso(), id);
+  kickBackfills();
+  return getBackfill(id)!;
+}
+
+/** 删除补采记录（不影响已采集入库的数据；运行中/排队中的需先取消） */
+export function deleteBackfill(id: number): boolean {
+  const job = getBackfill(id);
+  if (!job) return false;
+  if (job.status === "running" || job.status === "queued") throw new Error("请先取消再删除");
+  return run("DELETE FROM backfills WHERE id = ?", id).changes > 0;
+}
+
 function statusOf(id: number): string | undefined {
   return get<{ status: string }>("SELECT status FROM backfills WHERE id = ?", id)?.status;
 }

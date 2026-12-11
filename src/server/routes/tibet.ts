@@ -15,7 +15,7 @@ import { createReport, deleteReport, getReport, listReports, parseReportRequest,
 import { reportDocx, reportFileName } from "../report/render.ts";
 import { regionDailyXlsx, reportXlsx } from "../report/exports.ts";
 import { importItems, parseImportFile, type ImportField } from "../collect/import.ts";
-import { cancelBackfill, createBackfill, listBackfills } from "../collect/official.ts";
+import { cancelBackfill, createBackfill, deleteBackfill, listBackfills, resumeBackfill } from "../collect/official.ts";
 import { xlsxResponse } from "./admin.ts";
 import { REGIONS, isRegion, type ReportKind } from "../../shared/types.ts";
 
@@ -254,4 +254,20 @@ export function registerTibetRoutes(app: Hono): void {
   });
 
   app.post("/api/backfills/:id/cancel", (c) => c.json({ ok: cancelBackfill(idParam(c)) }));
+
+  app.post("/api/backfills/:id/resume", (c) => {
+    try {
+      return c.json(resumeBackfill(idParam(c)));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.delete("/api/backfills/:id", (c) => {
+    try {
+      return c.json({ ok: deleteBackfill(idParam(c)) });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
 }

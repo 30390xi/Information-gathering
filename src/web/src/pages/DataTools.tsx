@@ -2,7 +2,7 @@
  * 数据导出与补齐：七地市每日正负面导出、导入采购数据（识微、清博等导出的 Excel / CSV）、补采历史（数字报、微博账号）。
  */
 import { useEffect, useRef, useState } from "react";
-import { Download, History, Square, Upload } from "lucide-react";
+import { Download, History, Play, Square, Trash2, Upload } from "lucide-react";
 import type { SourceView } from "../../../shared/types.ts";
 import { PLATFORM_LABEL } from "../../../shared/types.ts";
 import { api, qs } from "../lib/api.ts";
@@ -246,6 +246,25 @@ function BackfillPanel() {
       setBusy(false);
     }
   };
+  const resumeJob = async (j: Backfill) => {
+    try {
+      await api.post(`/api/backfills/${j.id}/resume`);
+      toast("已从断点继续补采");
+      await jobs.reload();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+  const removeJob = async (j: Backfill) => {
+    if (!confirm(`删除这条补采记录？（已采集入库的数据不会被删除）`)) return;
+    try {
+      await api.del(`/api/backfills/${j.id}`);
+      toast("已删除补采记录");
+      await jobs.reload();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
   const selected = options.find((s) => s.id === sourceId);
   return (
     <Panel title="补采历史（数字报、微博账号）">
@@ -310,17 +329,29 @@ function BackfillPanel() {
                     {fmtNum(j.fetched)} / {fmtNum(j.inserted)} / {fmtNum(j.matched)}
                   </td>
                   <td className="px-2 py-1.5 text-ink-3">{fmtAgo(j.updatedAt)}</td>
-                  <td className="px-2 py-1.5">
-                    {(j.status === "running" || j.status === "queued") && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        icon={<Square className="size-3" aria-hidden />}
-                        onClick={() => void api.post(`/api/backfills/${j.id}/cancel`).then(() => jobs.reload())}
-                      >
-                        取消
-                      </Button>
-                    )}
+                  <td className="px-2 py-1.5 whitespace-nowrap">
+                    <div className="flex items-center gap-1">
+                      {(j.status === "running" || j.status === "queued") && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon={<Square className="size-3" aria-hidden />}
+                          onClick={() => void api.post(`/api/backfills/${j.id}/cancel`).then(() => jobs.reload())}
+                        >
+                          取消
+                        </Button>
+                      )}
+                      {(j.status === "failed" || j.status === "cancelled") && (
+                        <Button size="sm" variant="ghost" icon={<Play className="size-3" aria-hidden />} onClick={() => void resumeJob(j)}>
+                          断点续跑
+                        </Button>
+                      )}
+                      {j.status !== "running" && j.status !== "queued" && (
+                        <Button size="sm" variant="ghost" icon={<Trash2 className="size-3 text-high" aria-hidden />} onClick={() => void removeJob(j)}>
+                          删除
+                        </Button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
