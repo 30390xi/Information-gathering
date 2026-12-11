@@ -96,7 +96,7 @@ test("升级到 v10：已有项目的研判角色、补充提示词为空", () =
   migrate(9);
   const now = new Date().toISOString();
   run("INSERT INTO projects (id, name, keywords, created_at, updated_at) VALUES (1, '九寨沟', '[\"九寨沟\"]', ?, ?)", now, now);
-  migrate();
+  migrate(10);
   const p = getProject(1)!;
   assert.equal(p.aiRole, "");
   assert.equal(p.aiPrompt, "");

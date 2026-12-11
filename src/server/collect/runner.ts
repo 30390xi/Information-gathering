@@ -14,7 +14,7 @@ import { urlKey } from "../lib/normalize.ts";
 import { backoffDelayMs } from "../lib/pool.ts";
 import { compileRule, DocTexts, keywordHits, matchRule } from "./matcher.ts";
 import { effectiveQueries, getProject, listProjects, ruleFor, type ProjectRow } from "./projects.ts";
-import { cleanCollectorOptions, effectiveSources, getSource, isCollectorSource, isPageSource, listSources, markCollectorSeen, recordSourceResult, sourceApplies, sourceAvailability, sourceMode, type SourceRow } from "./sources.ts";
+import { cleanCollectorOptions, effectiveSources, getSource, isCollectorSource, isPageSource, listSources, recordSourceResult, sourceApplies, sourceAvailability, sourceMode, type SourceRow } from "./sources.ts";
 import { reviewSiteOf } from "./review-pages.ts";
 import { executeSearch, http as baseHttp, throttled } from "./search/index.ts";
 import { hostKeyOf } from "../lib/pool.ts";
@@ -358,7 +358,6 @@ export function ingestItems(input: IngestInput): ProcessResult & { runId: number
   const source = getSource(input.sourceId);
   if (!source) throw new Error(`信息源 ${input.sourceId} 不存在`);
   if (!source.enabled) throw new Error(`信息源「${source.name}」已停用`);
-  if (isCollectorSource(source)) markCollectorSeen();
   const project = input.projectId ? getProject(input.projectId) : null;
   if (input.projectId && !project) throw new Error(`项目 ${input.projectId} 不存在`);
   const runId = startRun("ingest", { projectId: project?.id ?? null, sourceId: source.id, trigger: "ingest" });

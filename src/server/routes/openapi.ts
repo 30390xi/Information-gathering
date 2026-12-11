@@ -313,9 +313,25 @@ export function openApiSpec(): Record<string, unknown> {
           responses: ok({ type: "object" }),
         },
       },
+      "/collector/hello": {
+        get: {
+          summary: "本机采集器测试连接（需要 ingest 权限）：返回系统版本、密钥名称、各平台要采的搜索词 / 景点页个数，并登记这台采集器",
+          parameters: [
+            { name: "collector", in: "query", schema: { type: "string" }, description: "本机编号（采集器第一次运行时生成）" },
+            { name: "name", in: "query", schema: { type: "string" }, description: "电脑名称" },
+            { name: "sites", in: "query", schema: { type: "string" }, description: "这台负责的平台，逗号分隔：douyin,xhs,heimao,ctrip" },
+          ],
+          responses: ok({ type: "object" }),
+        },
+      },
       "/collector/tasks": {
         get: {
           summary: "本机采集器的任务清单（需要 ingest 权限）：抖音、小红书、黑猫投诉按 queries 搜索；携程点评打开 pages 里的景点页",
+          parameters: [
+            { name: "collector", in: "query", schema: { type: "string" }, description: "本机编号" },
+            { name: "name", in: "query", schema: { type: "string" }, description: "电脑名称" },
+            { name: "sites", in: "query", schema: { type: "string" }, description: "只要这几个平台的任务（几台电脑分工时用），逗号分隔；不带返回全部" },
+          ],
           responses: ok({ type: "object" }),
         },
       },
@@ -328,6 +344,15 @@ export function openApiSpec(): Record<string, unknown> {
                 schema: {
                   type: "object",
                   properties: {
+                    collectorId: { type: "string", description: "本机编号；也可以放在 X-Collector-Id 请求头里。不带的记在「旧版采集器」上" },
+                    name: { type: "string", description: "电脑名称" },
+                    version: { type: "string" },
+                    os: { type: "string", enum: ["windows", "mac", "linux"] },
+                    kind: { type: "string", enum: ["app", "cli"], description: "app 桌面版 / cli 命令行" },
+                    enabledSites: { type: "array", items: { type: "string" }, description: "这台负责的平台" },
+                    running: { type: "boolean" },
+                    paused: { type: "boolean" },
+                    nextRunAt: { type: "string", format: "date-time" },
                     intervalMinutes: { type: "integer", description: "心跳间隔（分钟），超过 3 个间隔没收到心跳判为离线" },
                     sites: {
                       type: "object",

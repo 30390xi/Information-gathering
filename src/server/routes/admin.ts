@@ -21,6 +21,7 @@ import {
   getCollectSettings,
   getCookieHeader,
   saveWeiboCheck,
+  getAlertRules,
   updateAlertRules,
   updateAiPricing,
   setCookie,
@@ -40,7 +41,8 @@ import {
   updateProject,
   validateProjectInput,
 } from "../collect/projects.ts";
-import { createSource, deleteSource, getSource, listSources, sourceMode, toSourceView, updateSource, validateSourceInput, collectorLastSeen, collectorStatus } from "../collect/sources.ts";
+import { createSource, deleteSource, getSource, listSources, sourceMode, toSourceView, updateSource, validateSourceInput } from "../collect/sources.ts";
+import { collectorLastSeen, listCollectors } from "../collect/collectors.ts";
 import { createManualMention, previewManual } from "../collect/manual.ts";
 import { addToBlocklist, cleanBlocklist, findBlockedMentions, getGlobalBlocklist, purgeBlockedMentions, setGlobalBlocklist } from "../collect/blocklist.ts";
 import { previewRule, rematchProject, runFeed, runProject } from "../collect/runner.ts";
@@ -248,7 +250,7 @@ export function registerAdminRoutes(app: Hono): void {
       pendingAi: pendingAiCount(),
       pendingContent: pendingContentCount(),
       collectorLastSeen: collectorLastSeen(),
-      collector: collectorStatus(),
+      collectors: listCollectors(getAlertRules().collector.minutes),
       time: new Date().toISOString(),
     }),
   );

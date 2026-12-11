@@ -11,12 +11,11 @@ import { deepseekKeyFromAi, getCookieHeader } from "../settings.ts";
 import { JSON_FIELDS } from "./extract.ts";
 import { cleanPaperBase } from "./paper.ts";
 import { getTibetSettings } from "../tibet/settings.ts";
+import { collectorSeenForSite } from "./collectors.ts";
 import {
   isPlatform,
   isSourceType,
   SOURCE_TYPES,
-  type CollectorSiteStatus,
-  type CollectorStatus,
   type Platform,
   type SourceInput,
   type SourceScope,
@@ -286,52 +285,6 @@ export function deepseekKeyFor(source: SourceRow): string {
   return deepseekKeyFromAi();
 }
 
-export function collectorLastSeen(): string | null {
-  return getSetting<string | null>("collector_last_seen", null);
-}
-
-export function markCollectorSeen(): void {
-  setSetting("collector_last_seen", nowIso());
-}
-
-type StoredCollector = { heartbeatAt?: string; intervalMinutes?: number; sites?: Record<string, CollectorSiteStatus> };
-
-/**
- * 新版本机采集器每 10 分钟发一次心跳（采集中也发），带上各平台的登录状态，离线能很快发现。
- * 旧版采集器只在每轮开始时取任务（约 5 小时一次），没有心跳。
- */
-export function recordCollectorHeartbeat(body: Record<string, unknown>): CollectorStatus {
-  const prev = getSetting<StoredCollector>("collector_status", {});
-  const minutes = Number(body.intervalMinutes);
-  const sites: Record<string, CollectorSiteStatus> = { ...(prev.sites ?? {}) };
-  if (body.sites && typeof body.sites === "object") {
-    for (const [site, v] of Object.entries(body.sites as Record<string, unknown>)) {
-      if (!/^[a-z]{2,12}$/.test(site) || !v || typeof v !== "object") continue;
-      const o = v as Record<string, unknown>;
-      sites[site] = {
-        ok: o.ok !== false,
-        error: typeof o.error === "string" && o.error ? o.error.slice(0, 120) : null,
-        at: typeof o.at === "string" && !Number.isNaN(Date.parse(o.at)) ? new Date(o.at).toISOString() : nowIso(),
-      };
-    }
-  }
-  // 心跳时间和「最后连接」用同一个时刻（分两次取时钟可能差一毫秒）
-  const now = nowIso();
-  const next: StoredCollector = {
-    heartbeatAt: now,
-    intervalMinutes: Number.isFinite(minutes) && minutes >= 1 && minutes <= 240 ? Math.round(minutes) : prev.intervalMinutes ?? 10,
-    sites,
-  };
-  setSetting("collector_status", next);
-  setSetting("collector_last_seen", now);
-  return collectorStatus();
-}
-
-export function collectorStatus(): CollectorStatus {
-  const s = getSetting<StoredCollector>("collector_status", {});
-  return { lastSeenAt: collectorLastSeen(), heartbeatAt: s.heartbeatAt ?? null, intervalMinutes: s.intervalMinutes ?? null, sites: s.sites ?? {} };
-}
-
 /** 微博账号源有没有可读的账号：自己填的，或（勾选了时）官方媒体库里填了 uid 的 */
 function weiboUserHasAccounts(source: SourceRow): boolean {
   const cfg = source.config as { accounts?: { uid?: string }[]; fromMedia?: boolean };
@@ -354,10 +307,8 @@ export function sourceAvailability(source: SourceRow): { available: boolean; rea
   if (source.type === "weibo_user" && !weiboUserHasAccounts(source)) return { available: false, reason: "还没有微博账号 uid（在西藏专项设置 → 官方媒体里填）" };
   if (source.type === "douyin_user" && !douyinUserHasAccounts(source)) return { available: false, reason: "还没有抖音账号 sec_uid（在西藏专项设置 → 官方媒体里填）" };
   if (source.type === "deepseek" && !deepseekKeyFor(source)) return { available: false, reason: "未配置 DeepSeek 密钥" };
-  if (isCollectorSource(source)) {
-    const seen = collectorLastSeen();
-    if (!seen || Date.now() - Date.parse(seen) > 24 * 3_600_000) return { available: false, reason: "本机采集器 24 小时内没有连接" };
-  }
+  // 负责这个平台的采集器（任何一台）24 小时内联系过才算能用
+  if (isCollectorSource(source) && !collectorSeenForSite(String(source.config.site), 24 * 3_600_000)) return { available: false, reason: "本机采集器 24 小时内没有连接" };
   return { available: true, reason: null };
 }
 

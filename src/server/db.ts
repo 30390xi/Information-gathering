@@ -364,6 +364,33 @@ const MIGRATIONS: string[] = [
   ALTER TABLE projects ADD COLUMN ai_role TEXT NOT NULL DEFAULT '';
   ALTER TABLE projects ADD COLUMN ai_prompt TEXT NOT NULL DEFAULT '';
   `,
+  /* v11：本机采集器可以有多台（每台电脑一条）：各自的心跳、负责的平台、各平台的登录状态。
+     id 是采集器自己生成的本机编号；旧版脚本没有编号，记在 'legacy' 上（以前 settings 里只记一台，搬过来）。
+     sites 为 NULL 表示负责全部平台（旧版脚本）；state 是采集器上报的运行状态（采集中、暂停、下一轮时间）。 */ `
+  CREATE TABLE IF NOT EXISTS collectors (
+    id               TEXT PRIMARY KEY,
+    name             TEXT NOT NULL DEFAULT '',
+    os               TEXT NOT NULL DEFAULT '',
+    version          TEXT NOT NULL DEFAULT '',
+    kind             TEXT NOT NULL DEFAULT '',
+    ip               TEXT NOT NULL DEFAULT '',
+    key_id           INTEGER,
+    sites            TEXT,
+    site_status      TEXT NOT NULL DEFAULT '{}',
+    interval_minutes INTEGER,
+    heartbeat_at     TEXT,
+    state            TEXT NOT NULL DEFAULT '{}',
+    first_seen_at    TEXT NOT NULL,
+    last_seen_at     TEXT NOT NULL
+  );
+  INSERT OR IGNORE INTO collectors (id, first_seen_at, last_seen_at, heartbeat_at, interval_minutes, site_status)
+    SELECT 'legacy', json_extract(ls.value, '$'), json_extract(ls.value, '$'),
+           json_extract(st.value, '$.heartbeatAt'), json_extract(st.value, '$.intervalMinutes'),
+           COALESCE(json_extract(st.value, '$.sites'), '{}')
+    FROM settings ls LEFT JOIN settings st ON st.key = 'collector_status'
+    WHERE ls.key = 'collector_last_seen' AND json_extract(ls.value, '$') IS NOT NULL;
+  DELETE FROM settings WHERE key IN ('collector_last_seen', 'collector_status');
+  `,
 ];
 
 export function dbPath(): string {

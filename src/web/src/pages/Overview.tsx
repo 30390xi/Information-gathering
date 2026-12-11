@@ -209,13 +209,18 @@ function Notices({ data }: { data: OverviewResponse }) {
 
 function Health({ data }: { data: OverviewResponse }) {
   const h = data.health;
-  const collectorOk = h.collector.lastSeenAt && Date.now() - Date.parse(h.collector.lastSeenAt) < 24 * 3_600_000;
+  const collectorOk = h.collector.total > 0 ? h.collector.online === h.collector.total : false;
+  const collectorText = !h.collector.lastSeenAt
+    ? "未连接（抖音、小红书、黑猫投诉、携程点评需要它）"
+    : h.collector.total > 1
+      ? `${h.collector.online}/${h.collector.total} 台在线，${fmtAgo(h.collector.lastSeenAt)}连接`
+      : `${h.collector.online ? "在线" : "离线"}，${fmtAgo(h.collector.lastSeenAt)}连接`;
   return (
     <Panel title="运行状态">
       <dl className="space-y-2.5 text-[13px]">
         <Row label="AI 研判" ok={h.aiReady && !h.aiDegraded} value={!h.aiReady ? "未配置" : h.aiDegraded ? `${h.aiModel ?? "主模型"}（冷却中，备用接替）` : h.aiModel ?? "已就绪"} href="#/settings/ai" />
         <Row label="定时采集" ok={h.scheduler} value={h.scheduler ? "运行中" : "未开启"} />
-        <Row label="本机采集器" ok={Boolean(collectorOk)} value={h.collector.lastSeenAt ? `${fmtAgo(h.collector.lastSeenAt)}连接` : "未连接（抖音、小红书、黑猫投诉、携程点评需要它）"} href="#/settings/collector" />
+        <Row label="本机采集器" ok={collectorOk} value={collectorText} href="#/settings/collector" />
         {h.weibo && <WeiboRow w={h.weibo} />}
       </dl>
       {h.failingSources.length > 0 && (

@@ -10,7 +10,8 @@
  */
 import { all, get, nowIso, parseJson, run } from "../db.ts";
 import { cookieStatus, getAlertRules, getBriefSchedule } from "../settings.ts";
-import { collectorStatus, isCollectorSource, listSources } from "../collect/sources.ts";
+import { isCollectorSource, listSources } from "../collect/sources.ts";
+import { collectorExists, collectorLabel, LEGACY_ID, LEGACY_OFFLINE_HOURS, listCollectors } from "../collect/collectors.ts";
 import { alertChannels, pushToAlertChannels, type Message } from "../brief/push.ts";
 import type { AlertKind, AlertLevel, AlertRules, AlertView, AlertsResponse, BriefPushResult } from "../../shared/types.ts";
 import { COLLECTOR_SITE_LABEL } from "../../shared/types.ts";
@@ -18,8 +19,6 @@ import { COLLECTOR_SITE_LABEL } from "../../shared/types.ts";
 /** quiet：被更大的问题盖住了（例如采集器离线时平台状态无从得知）——已有的预警保持原样，不新开、不推送、也不算恢复 */
 export type Problem = { kind: AlertKind; target: string; level: AlertLevel; title: string; detail: string; quiet?: boolean };
 
-/** 旧版采集器没有心跳，约 5 小时取一次任务：超过这么久没连接才算离线 */
-const LEGACY_COLLECTOR_HOURS = 12;
 const SITE_TEXT: Record<string, string> = COLLECTOR_SITE_LABEL;
 
 type AlertRow = {
@@ -61,9 +60,30 @@ function linkOf(kind: AlertKind, target: string): string | null {
   return base ? `${base}/#${linkPath(kind, target)}` : null;
 }
 
-/** 用了本机采集器（启用了抖音、小红书这类采集器源）才检查它 */
+/** 启用了的采集器平台（抖音、小红书这类采集器源没停用的）；一个都没有就不检查采集器 */
+function collectorSitesInUse(): Set<string> {
+  return new Set(listSources().filter((s) => s.enabled && isCollectorSource(s)).map((s) => String(s.config.site)));
+}
+
 function collectorInUse(): boolean {
-  return listSources().some((s) => s.enabled && isCollectorSource(s));
+  return collectorSitesInUse().size > 0;
+}
+
+/**
+ * 采集器预警的 target：旧版采集器（只有一台时的老写法）离线是 ""、平台是「douyin」；
+ * 新版每台电脑分开：离线是本机编号，平台是「编号:douyin」。
+ */
+function collectorTarget(id: string, site?: string): string {
+  if (id === LEGACY_ID) return site ?? "";
+  return site ? `${id}:${site}` : id;
+}
+
+function parseCollectorTarget(kind: AlertKind, target: string): { id: string; site: string | null } {
+  if (kind === "collector_site") {
+    const i = target.lastIndexOf(":");
+    return i < 0 ? { id: LEGACY_ID, site: target } : { id: target.slice(0, i), site: target.slice(i + 1) };
+  }
+  return { id: target || LEGACY_ID, site: null };
 }
 
 /* ------------------------------------------------------------------ *
@@ -107,36 +127,41 @@ export function detectProblems(rules: AlertRules, now = new Date()): Problem[] {
     }
   }
 
-  if (rules.collector.enabled && collectorInUse()) {
-    const c = collectorStatus();
-    if (c.lastSeenAt) {
-      const hb = c.heartbeatAt ? Date.parse(c.heartbeatAt) : null;
-      // 心跳间隔的 3 倍以内都不算离线，避免网络抖动误报
-      const limitMin = hb ? Math.max(rules.collector.minutes, (c.intervalMinutes ?? 10) * 3) : LEGACY_COLLECTOR_HOURS * 60;
-      const last = Math.max(hb ?? 0, Date.parse(c.lastSeenAt));
-      const offline = t - last > limitMin * 60_000;
+  const inUse = collectorSitesInUse();
+  if (rules.collector.enabled && inUse.size) {
+    for (const c of listCollectors(rules.collector.minutes, now)) {
+      const last = Date.parse(c.lastSeenAt);
+      const offline = !c.online;
+      // 旧版只有一台时沿用老标题（「本机采集器已离线」）；新版带上电脑的名称，几台采集器分得清
+      const who = c.legacy ? "本机采集器" : `本机采集器「${collectorLabel(c)}」`;
+      const mine = (c.sites ?? [...inUse]).filter((s) => inUse.has(s));
+      // 这台电脑负责的平台都停用了（或者一个都没勾），它在不在线都不影响采集
+      if (!mine.length) continue;
       if (offline) {
+        const where = c.legacy ? "那台电脑" : `那台电脑（${collectorLabel(c)}${c.ip ? `，${c.ip}` : ""}）`;
         out.push({
           kind: "collector_offline",
-          target: "",
+          target: collectorTarget(c.id),
           level: "critical",
-          title: "本机采集器已离线",
+          title: `${who}已离线`,
           detail:
-            `最后一次连接：${bjTime(last)}（${durationText(t - last)}前）。抖音、小红书的舆情暂停更新，请检查那台电脑是否开机、采集器是否在运行。` +
-            (hb ? "" : "旧版采集器没有心跳，超过 12 小时没取任务才判为离线；更新采集器脚本后能在半小时内发现。"),
+            `最后一次连接：${bjTime(last)}（${durationText(t - last)}前）。${mine.map((x) => SITE_TEXT[x] ?? x).join("、")}的舆情暂停更新，请检查${where}是否开机、采集器是否在运行。` +
+            (c.heartbeatAt ? "" : `旧版采集器没有心跳，超过 ${LEGACY_OFFLINE_HOURS} 小时没取任务才判为离线；更新采集器后能在半小时内发现。`),
         });
       }
       if (rules.collector.sites) {
-        for (const [site, st] of Object.entries(c.sites)) {
-          if (st.ok) continue;
+        for (const [site, st] of Object.entries(c.siteStatus)) {
+          // 这台电脑已经不负责、或者信息源里停用了的平台，不再报
+          if (st.ok || !mine.includes(site as never)) continue;
+          const how = c.kind === "app" ? `打开「舆情采集器」窗口，点「${SITE_TEXT[site] ?? site}」后面的「登录」` : `运行 node scripts/local-collector.mjs login ${site}`;
           // 离线时平台状态停在离线前，不新报也不算恢复
           out.push({
             quiet: offline,
             kind: "collector_site",
-            target: site,
+            target: collectorTarget(c.id, site),
             level: "warning",
-            title: `本机采集器：${SITE_TEXT[site] ?? site}${st.error ?? "采集受阻"}`,
-            detail: `${bjTime(Date.parse(st.at))} 采集${SITE_TEXT[site] ?? site}时发现，本轮已停止采集该平台。请在采集器那台电脑上运行 node scripts/local-collector.mjs login ${site} 重新登录，或在浏览器里手动完成验证。`,
+            title: `${who}：${SITE_TEXT[site] ?? site}${st.error ?? "采集受阻"}`,
+            detail: `${bjTime(Date.parse(st.at))} 采集${SITE_TEXT[site] ?? site}时发现，本轮已停止采集该平台。请在采集器那台电脑上${how}重新登录，或在浏览器里手动完成验证。`,
           });
         }
       }
@@ -150,6 +175,9 @@ function stillApplicable(row: AlertRow, rules: AlertRules): boolean {
   const kind = row.kind as AlertKind;
   if (kind === "weibo_invalid" || kind === "weibo_expiring") return rules.weibo.enabled && cookieStatus().weibo.configured;
   if (kind === "source_failing") return rules.sources.enabled && listSources().some((s) => s.id === row.target && s.enabled);
+  // 采集器在后台「本机采集器」页被移除了：静默关闭
+  const { id } = parseCollectorTarget(kind, row.target);
+  if (!collectorExists(id)) return false;
   if (kind === "collector_site") return rules.collector.enabled && rules.collector.sites && collectorInUse();
   return rules.collector.enabled && collectorInUse();
 }
@@ -181,8 +209,14 @@ export function toAlertView(r: AlertRow): AlertView {
 function recoveredTitle(a: AlertView): string {
   if (a.kind === "weibo_invalid") return "微博 Cookie 已恢复正常";
   if (a.kind === "weibo_expiring") return "微博 Cookie 已更新";
-  if (a.kind === "collector_offline") return "本机采集器已重新连接";
-  if (a.kind === "collector_site") return `本机采集器：${SITE_TEXT[a.target] ?? a.target}已恢复`;
+  // 标题里带着电脑的名称（「本机采集器「办公室电脑」已离线」），恢复时沿用
+  const who = /^本机采集器「(.+?)」/.exec(a.title)?.[1];
+  const prefix = who ? `本机采集器「${who}」` : "本机采集器";
+  if (a.kind === "collector_offline") return `${prefix}已重新连接`;
+  if (a.kind === "collector_site") {
+    const site = parseCollectorTarget(a.kind, a.target).site ?? "";
+    return `${prefix}：${SITE_TEXT[site] ?? site}已恢复`;
+  }
   const name = listSources().find((s) => s.id === a.target)?.name ?? /「(.+?)」/.exec(a.title)?.[1] ?? a.target;
   return `信息源「${name}」已恢复`;
 }
