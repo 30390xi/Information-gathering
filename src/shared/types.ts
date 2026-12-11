@@ -634,6 +634,7 @@ export type AiProfileView = {
   apiKeyMasked: string;
   jsonMode: boolean;
   extraBody: string;
+  extraHeaders: string;
   temperature: number;
   timeoutSec: number;
   /** 地址、模型都填了且有密钥（本地模型可以不填密钥）；停用的也照样判断 */

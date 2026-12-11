@@ -479,6 +479,7 @@ type ProfileForm = {
   clearApiKey: boolean;
   jsonMode: boolean;
   extraBody: string;
+  extraHeaders: string;
   temperature: number;
   timeoutSec: number;
 };
@@ -487,8 +488,8 @@ function ProfileDialog({ profile, presets, onClose, onSaved }: { profile: AiProf
   const deepseek = presets.deepseek!;
   const [form, setForm] = useState<ProfileForm>(() =>
     profile
-      ? { name: profile.name, preset: profile.preset in presets ? profile.preset : "custom", baseUrl: profile.baseUrl, model: profile.model, apiKey: "", clearApiKey: false, jsonMode: profile.jsonMode, extraBody: profile.extraBody, temperature: profile.temperature, timeoutSec: profile.timeoutSec }
-      : { name: "", preset: "deepseek", baseUrl: deepseek.baseUrl, model: deepseek.model, apiKey: "", clearApiKey: false, jsonMode: deepseek.jsonMode, extraBody: deepseek.extraBody, temperature: 0, timeoutSec: 90 },
+      ? { name: profile.name, preset: profile.preset in presets ? profile.preset : "custom", baseUrl: profile.baseUrl, model: profile.model, apiKey: "", clearApiKey: false, jsonMode: profile.jsonMode, extraBody: profile.extraBody, extraHeaders: profile.extraHeaders, temperature: profile.temperature, timeoutSec: profile.timeoutSec }
+      : { name: "", preset: "deepseek", baseUrl: deepseek.baseUrl, model: deepseek.model, apiKey: "", clearApiKey: false, jsonMode: deepseek.jsonMode, extraBody: deepseek.extraBody, extraHeaders: "", temperature: 0, timeoutSec: 90 },
   );
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -608,6 +609,9 @@ function ProfileDialog({ profile, presets, onClose, onSaved }: { profile: AiProf
             </label>
             <Field label="额外请求参数（JSON）" hint="原样合并进请求体。DeepSeek 默认用它关闭思考模式，打分又快又便宜。" className="sm:col-span-2">
               <textarea className="field font-mono text-[13px]" rows={2} value={form.extraBody} onChange={(e) => set("extraBody", e.target.value)} placeholder='{"thinking":{"type":"disabled"}}' />
+            </Field>
+            <Field label="额外请求头（JSON）" hint="原样合并进 HTTP 请求头（如 OpenCode Go 所需的 x-opencode-session）。" className="sm:col-span-2">
+              <textarea className="field font-mono text-[13px]" rows={2} value={form.extraHeaders} onChange={(e) => set("extraHeaders", e.target.value)} placeholder='{"x-opencode-session":"yuqing-monitor"}' />
             </Field>
           </div>
         </details>

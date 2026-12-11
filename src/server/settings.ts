@@ -45,6 +45,7 @@ type Connection = {
   apiKeyEnc: string;
   jsonMode: boolean;
   extraBody: string;
+  extraHeaders: string;
   temperature: number;
   timeoutSec: number;
 };
@@ -74,6 +75,7 @@ const DEFAULT_CONNECTION: Connection = {
   apiKeyEnc: "",
   jsonMode: true,
   extraBody: deepseek.extraBody,
+  extraHeaders: "",
   temperature: 0,
   timeoutSec: 90,
 };
@@ -119,6 +121,21 @@ export function parseExtraBody(text: string): Record<string, unknown> {
   return v as Record<string, unknown>;
 }
 
+export function parseExtraHeaders(text: string): Record<string, string> {
+  const t = text.trim();
+  if (!t) return {};
+  const v = JSON.parse(t) as unknown;
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("额外请求头必须是 JSON 对象");
+  const out: Record<string, string> = {};
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    const key = k.trim();
+    if (!key) continue;
+    if (typeof val !== "string" && typeof val !== "number" && typeof val !== "boolean") throw new Error(`请求头「${key}」的值必须是字符串`);
+    out[key] = String(val);
+  }
+  return out;
+}
+
 function storedAiRaw(): Partial<StoredAi> | null {
   return getSetting<Partial<StoredAi> | null>("ai", null);
 }
@@ -152,6 +169,7 @@ function cleanConnection(raw: Partial<Connection>): Connection {
     apiKeyEnc: typeof raw.apiKeyEnc === "string" ? raw.apiKeyEnc : "",
     jsonMode: raw.jsonMode !== false,
     extraBody: typeof raw.extraBody === "string" ? raw.extraBody : "",
+    extraHeaders: typeof raw.extraHeaders === "string" ? raw.extraHeaders : "",
     temperature: clampNum(raw.temperature, DEFAULT_CONNECTION.temperature, 0, 2),
     timeoutSec: clampNum(raw.timeoutSec, DEFAULT_CONNECTION.timeoutSec, 10, 600),
   };
@@ -254,7 +272,7 @@ export function aiBlockedText(scene: AiScene = "sentiment"): string {
 }
 
 export function settingsFor(p: AiProfile, g: AiGlobals = getAiGlobals()): AiSettings {
-  return { ...g, preset: p.preset, baseUrl: p.baseUrl, model: p.model, apiKey: p.apiKey, jsonMode: p.jsonMode, extraBody: p.extraBody, temperature: p.temperature, timeoutSec: p.timeoutSec };
+  return { ...g, preset: p.preset, baseUrl: p.baseUrl, model: p.model, apiKey: p.apiKey, jsonMode: p.jsonMode, extraBody: p.extraBody, extraHeaders: p.extraHeaders, temperature: p.temperature, timeoutSec: p.timeoutSec };
 }
 
 /** 旧接口：全局参数 + 舆情研判主模型的连接参数 */
@@ -281,6 +299,7 @@ function profileView(p: AiProfile): AiProfileView {
     apiKeyMasked: maskSecret(p.apiKey),
     jsonMode: p.jsonMode,
     extraBody: p.extraBody,
+    extraHeaders: p.extraHeaders,
     temperature: p.temperature,
     timeoutSec: p.timeoutSec,
     complete: profileUsable({ ...p, enabled: true }),
@@ -327,6 +346,10 @@ function applyProfileInput(cur: StoredProfile, patch: Record<string, unknown>): 
   if (typeof patch.extraBody === "string") {
     parseExtraBody(patch.extraBody);
     next.extraBody = patch.extraBody.trim();
+  }
+  if (typeof patch.extraHeaders === "string") {
+    parseExtraHeaders(patch.extraHeaders);
+    next.extraHeaders = patch.extraHeaders.trim();
   }
   if (patch.temperature !== undefined) next.temperature = clampNum(patch.temperature, cur.temperature, 0, 2);
   if (patch.timeoutSec !== undefined) next.timeoutSec = clampNum(patch.timeoutSec, cur.timeoutSec, 10, 600);

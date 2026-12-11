@@ -5,7 +5,7 @@
  * 「额外请求参数」会原样合并进请求体，用来传各家的扩展开关，例如 DeepSeek 的
  * {"thinking":{"type":"disabled"}}（不传时 DeepSeek 默认开启思考模式，打分会又慢又贵）。
  */
-import { parseExtraBody, type AiConnection } from "../settings.ts";
+import { parseExtraBody, parseExtraHeaders, type AiConnection } from "../settings.ts";
 import { parseUsage, recordAiUsage, type TokenUsage } from "./usage.ts";
 
 export type ChatResult = { content: string; model: string; usage: TokenUsage | null; ms: number };
@@ -73,7 +73,11 @@ export async function chatCompletion(
   try {
     res = await (opts.fetchImpl ?? fetchForTest ?? fetch)(chatEndpoint(s.baseUrl), {
       method: "POST",
-      headers: { "content-type": "application/json", ...(s.apiKey ? { authorization: `Bearer ${s.apiKey}` } : {}) },
+      headers: {
+        ...parseExtraHeaders(s.extraHeaders ?? ""),
+        "content-type": "application/json",
+        ...(s.apiKey ? { authorization: `Bearer ${s.apiKey}` } : {}),
+      },
       body: JSON.stringify(body),
       signal: opts.signal ?? AbortSignal.timeout(s.timeoutSec * 1000),
     });
