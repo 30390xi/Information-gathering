@@ -7,7 +7,20 @@
  */
 import { all, get, getSetting, nowIso, parseJson, run, setSetting } from "../db.ts";
 import { beijingDay } from "../collect/projects.ts";
-import { isPlatform, type Platform, type ReportContent, type ReportKind, type ReportParams, type ReportSummary, type ReportView, type BriefStatus } from "../../shared/types.ts";
+import {
+  isPlatform,
+  isRegion,
+  type Platform,
+  type Region,
+  type ReportContent,
+  type ReportKind,
+  type ReportParams,
+  type ReportRow,
+  type ReportSection,
+  type ReportSummary,
+  type ReportView,
+  type BriefStatus,
+} from "../../shared/types.ts";
 import { DEFAULT_SPECIAL_MEDIA } from "../tibet/media.ts";
 import { getTibetSettings, takeIssueNo } from "../tibet/settings.ts";
 import { cnDay, composeReport, defaultRange, KIND_TITLE, rangeTextOf } from "./compose.ts";
@@ -32,7 +45,7 @@ const KINDS: ReportKind[] = ["daily", "weekly", "monthly", "special"];
 const isKind = (v: unknown): v is ReportKind => typeof v === "string" && (KINDS as string[]).includes(v);
 const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00+08:00`));
 
-function base(r: Row): Omit<ReportView, "content"> {
+function base(r: Row): Omit<ReportView, "content" | "editedAt"> {
   return {
     id: r.id,
     kind: isKind(r.kind) ? r.kind : "daily",
@@ -51,27 +64,176 @@ function base(r: Row): Omit<ReportView, "content"> {
 
 export function getReport(id: number): ReportView | null {
   const r = get<Row>("SELECT * FROM reports WHERE id = ?", id);
-  return r ? { ...base(r), content: parseJson<ReportContent | null>(r.content, null) } : null;
+  if (!r) return null;
+  const content = parseJson<ReportContent | null>(r.content, null);
+  return { ...base(r), editedAt: content?.editedAt ?? null, content };
 }
 
-export function listReports(kind: ReportKind | null, page = 1, pageSize = 20): { items: ReportSummary[]; total: number; page: number; pageSize: number } {
+/** 报告列表的筛选：类型、状态、标题或期号里的关键词、统计区间和 [from, to] 有交集 */
+export type ReportFilter = { kind?: ReportKind | null; status?: BriefStatus | null; q?: string | null; from?: string | null; to?: string | null };
+
+export function listReports(filter: ReportFilter = {}, page = 1, pageSize = 20): { items: ReportSummary[]; total: number; page: number; pageSize: number } {
   const size = Math.min(Math.max(Math.round(pageSize) || 20, 1), 100);
   const p = Math.max(Math.round(page) || 1, 1);
-  const where = kind ? "WHERE kind = ?" : "";
-  const params = kind ? [kind] : [];
+  const clauses: string[] = [];
+  const params: (string | number)[] = [];
+  if (filter.kind) {
+    clauses.push("kind = ?");
+    params.push(filter.kind);
+  }
+  if (filter.status) {
+    clauses.push("status = ?");
+    params.push(filter.status);
+  }
+  const q = filter.q?.trim().slice(0, 60);
+  if (q) {
+    // 「第12期」「12」也能按期号找到
+    const issue = /^第?\s*(\d{1,6})\s*期?$/.exec(q)?.[1];
+    clauses.push(`(title LIKE ? ESCAPE '\\'${issue ? " OR issue_no = ?" : ""})`);
+    params.push(`%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`, ...(issue ? [Number(issue)] : []));
+  }
+  if (filter.from && isDay(filter.from)) {
+    clauses.push("end_day >= ?");
+    params.push(filter.from);
+  }
+  if (filter.to && isDay(filter.to)) {
+    clauses.push("start_day <= ?");
+    params.push(filter.to);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
   const total = get<{ n: number }>(`SELECT COUNT(*) AS n FROM reports ${where}`, ...params)?.n ?? 0;
-  const rows = all<Row & { counts: string | null }>(
-    `SELECT id, kind, title, issue_no, start_day, end_day, params, status, NULL AS content, ai_model, error, created_at, finished_at, json_extract(content, '$.counts') AS counts
+  const rows = all<Row & { counts: string | null; edited_at: string | null }>(
+    `SELECT id, kind, title, issue_no, start_day, end_day, params, status, NULL AS content, ai_model, error, created_at, finished_at,
+            json_extract(content, '$.counts') AS counts, json_extract(content, '$.editedAt') AS edited_at
        FROM reports ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
     ...params,
     size,
     (p - 1) * size,
   );
-  return { items: rows.map((r) => ({ ...base(r), counts: parseJson(r.counts, null) })), total, page: p, pageSize: size };
+  return { items: rows.map((r) => ({ ...base(r), editedAt: r.edited_at, counts: parseJson(r.counts, null) })), total, page: p, pageSize: size };
 }
 
 export function deleteReport(id: number): boolean {
   return run("DELETE FROM reports WHERE id = ?", id).changes > 0;
+}
+
+/** 批量删除（ids 由调用方用 cleanIds 校验过），返回删掉的份数（生成中的也能删：生成完发现报告没了就不写回） */
+export function deleteReports(ids: number[]): number {
+  if (!ids.length) return 0;
+  return run(`DELETE FROM reports WHERE id IN (${ids.map(() => "?").join(",")})`, ...ids).changes;
+}
+
+/* ------------------------------------------------------------------ *
+ * 手工修改：报告信息和各段文字；表格只能删条、改舆情概要（数字、原文链接来自系统，保证可核验）
+ * ------------------------------------------------------------------ */
+
+/** 报告还没生成好、正在生成：不能改（接口返回 409） */
+export class ReportStateError extends Error {}
+
+const LIMITS = { title: 120, org: 60, recipients: 300, heading: 120, para: 6000, summary: 600, topicName: 40, paras: 40, sections: 30, points: 30 };
+
+function text(v: unknown, what: string, max: number, allowEmpty = true): string {
+  if (typeof v !== "string") throw new Error(`「${what}」要填文字`);
+  const s = v.replace(/\r\n?/g, "\n").trim();
+  if (!s && !allowEmpty) throw new Error(`「${what}」不能为空`);
+  if (s.length > max) throw new Error(`「${what}」最多 ${max} 字（现在 ${s.length} 字）`);
+  return s;
+}
+
+function paragraphs(v: unknown, what: string): string[] {
+  if (!Array.isArray(v)) throw new Error(`「${what}」格式不对`);
+  const out = v.map((x, i) => text(x, `${what}第 ${i + 1} 段`, LIMITS.para)).filter(Boolean);
+  if (out.length > LIMITS.paras) throw new Error(`「${what}」最多 ${LIMITS.paras} 段`);
+  return out;
+}
+
+function sections(v: unknown, what: string): ReportSection[] {
+  if (!Array.isArray(v)) throw new Error(`「${what}」格式不对`);
+  const out: ReportSection[] = [];
+  v.forEach((x, i) => {
+    const o = x && typeof x === "object" ? (x as Record<string, unknown>) : {};
+    const heading = text(o.heading ?? "", `${what}第 ${i + 1} 节的标题`, LIMITS.heading);
+    const body = text(o.body ?? "", `${what}第 ${i + 1} 节的正文`, LIMITS.para);
+    if (heading || body) out.push({ heading, body });
+  });
+  if (out.length > LIMITS.sections) throw new Error(`「${what}」最多 ${LIMITS.sections} 节`);
+  return out;
+}
+
+/** 表格：按传入顺序保留已有的条目（只认报告里本来就有的 mentionId），改舆情概要；没传的删掉 */
+function keepRows(v: unknown, current: ReportRow[], what: string): ReportRow[] {
+  if (!Array.isArray(v)) throw new Error(`「${what}」格式不对`);
+  const byId = new Map(current.map((r) => [r.mentionId, r]));
+  const seen = new Set<number>();
+  const out: ReportRow[] = [];
+  for (const x of v) {
+    const o = x && typeof x === "object" ? (x as Record<string, unknown>) : {};
+    const id = Number(o.mentionId);
+    if (seen.has(id)) continue;
+    const row = byId.get(id);
+    if (!row) throw new Error(`「${what}」里有一条不是这份报告原有的内容：表格只能删除条目、修改舆情概要，不能新增`);
+    seen.add(id);
+    out.push({ ...row, summary: o.summary === undefined ? row.summary : text(o.summary, `${what}「${row.title.slice(0, 20)}」的舆情概要`, LIMITS.summary) });
+  }
+  return out;
+}
+
+export function updateReport(id: number, patch: Record<string, unknown>): ReportView | null {
+  const row = get<Row>("SELECT * FROM reports WHERE id = ?", id);
+  if (!row) return null;
+  if (row.status === "generating") throw new ReportStateError("报告正在生成，生成完再改");
+  const c = parseJson<ReportContent | null>(row.content, null);
+  if (row.status !== "ready" || !c) throw new ReportStateError("报告没有生成成功，没有可改的内容；可以先重新生成");
+  const kind = isKind(row.kind) ? row.kind : "daily";
+  const has = (k: string) => patch[k] !== undefined;
+
+  let issueNo = row.issue_no;
+  if (has("issueNo")) {
+    const n = Number(patch.issueNo);
+    if (!Number.isInteger(n) || n < 1 || n > 999_999) throw new Error("期号要填正整数");
+    issueNo = n;
+  }
+  // 标题没改（没传，或者表单整份提交时原样传回）且原来是自动生成的：跟着期号改；自己起的标题不动
+  let title = has("title") ? text(patch.title, "标题", LIMITS.title, false) : row.title;
+  if (title === row.title && issueNo !== row.issue_no && row.title === titleOf(kind, row.issue_no, row.start_day, row.end_day)) {
+    title = titleOf(kind, issueNo, row.start_day, row.end_day);
+  }
+  c.issueNo = issueNo;
+  if (has("org")) c.org = text(patch.org, "编发单位", LIMITS.org, false);
+  if (has("recipients")) c.recipients = text(patch.recipients, "报送", LIMITS.recipients);
+  if (has("issueDay")) {
+    if (!isDay(patch.issueDay)) throw new Error("印发日期格式应为 YYYY-MM-DD");
+    c.issueDay = patch.issueDay;
+  }
+  if (has("lead")) c.lead = text(patch.lead, "导语", LIMITS.para);
+  if (has("overview")) c.overview = paragraphs(patch.overview, kind === "special" ? "总体态势" : "导语后的概述");
+  if (has("analysis")) c.analysis = sections(patch.analysis, kind === "monthly" ? "负面舆情归类分析" : "重点舆情问题分析");
+  if (has("risks")) c.risks = sections(patch.risks, "风险研判");
+  if (has("suggestions")) c.suggestions = sections(patch.suggestions, "工作建议");
+  if (has("features")) c.features = paragraphs(patch.features, "传播特征研判");
+  if (has("regionHotspots")) {
+    if (!Array.isArray(patch.regionHotspots)) throw new Error("「分区域负面舆情热点」格式不对");
+    const seen = new Set<Region>();
+    c.regionHotspots = patch.regionHotspots.flatMap((x) => {
+      const o = x && typeof x === "object" ? (x as Record<string, unknown>) : {};
+      if (!isRegion(o.region) || seen.has(o.region)) return [];
+      seen.add(o.region);
+      const points = paragraphs(o.points ?? [], `${o.region}的热点`).slice(0, LIMITS.points);
+      return points.length ? [{ region: o.region, points }] : [];
+    });
+  }
+  if (has("topic") && c.topic) {
+    const t = patch.topic && typeof patch.topic === "object" ? (patch.topic as Record<string, unknown>) : {};
+    if (t.name !== undefined) c.topic.name = text(t.name, "专题名称", LIMITS.topicName, false);
+    if (t.text !== undefined) c.topic.text = text(t.text, "专题内容", LIMITS.para);
+    if (t.rows !== undefined) c.topic.rows = keepRows(t.rows, c.topic.rows, "专题表格");
+  }
+  if (has("negatives")) c.negatives = keepRows(patch.negatives, c.negatives, "负面舆情表格");
+  if (has("positives")) c.positives = keepRows(patch.positives, c.positives, "正面舆情表格");
+  if (has("notices")) c.notices = keepRows(patch.notices, c.notices, "政务舆情表格");
+  c.editedAt = nowIso();
+  run("UPDATE reports SET title = ?, issue_no = ?, content = ? WHERE id = ?", title, issueNo, JSON.stringify(c), id);
+  return getReport(id);
 }
 
 export type ReportRequest = { kind: ReportKind; params: ReportParams; issueNo: number | null };

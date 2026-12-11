@@ -106,9 +106,9 @@ function footer(c: ReportContent): Block[] {
 
 export function reportBlocks(c: ReportContent): Block[] {
   const out: Block[] = [...masthead(c)];
-  out.push(P(c.lead));
+  out.push(...paras(c.lead));
   // 专报的总体态势放在「1.总体态势」下面
-  if (c.kind !== "special") for (const t of c.overview) out.push(P(t));
+  if (c.kind !== "special") for (const t of c.overview) out.push(...paras(t));
   let n = 0;
   const sec = (title: string) => out.push(H1(`${CN[n++]}、${title}`));
   const endDay = c.params.endDay;
@@ -121,7 +121,7 @@ export function reportBlocks(c: ReportContent): Block[] {
     out.push(c.positives.length ? rowTable("daily", c.positives) : P("本期未监测到需重点推介的正面舆情。"));
     if (c.topic) {
       sec(c.topic.name);
-      out.push(P(c.topic.text));
+      out.push(...paras(c.topic.text));
       if (c.topic.rows.length) out.push(rowTable("daily", c.topic.rows));
     }
     sec("重点舆情问题分析");
@@ -146,7 +146,7 @@ export function reportBlocks(c: ReportContent): Block[] {
     }
     if (c.topic) {
       sec(c.topic.name);
-      out.push(P(c.topic.text));
+      out.push(...paras(c.topic.text));
       if (c.topic.rows.length) out.push(rowTable("daily", c.topic.rows));
     }
     sec("重点舆情问题分析");
@@ -183,7 +183,7 @@ export function reportBlocks(c: ReportContent): Block[] {
     c.suggestions.forEach((s, i) => out.push(P(`${/^\d/.test(s.heading) ? "" : `${i + 1}.`}${s.heading}${s.body}`)));
   } else {
     out.push(H3("1.总体态势"));
-    for (const t of c.overview) out.push(P(t));
+    for (const t of c.overview) out.push(...paras(t));
     out.push(H3("2.重点舆情归类分析"));
     out.push(H3("2.1 正面舆情列表"));
     out.push(c.positives.length ? rowTable("special", c.positives) : P("本周期无。"));

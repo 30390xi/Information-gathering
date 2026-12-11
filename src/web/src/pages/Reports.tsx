@@ -1,17 +1,19 @@
 /**
  * 报告中心：日报、周报、月报、专报（版式与以往的《西藏文旅舆情监测日报 / 周报 / 月报 / 专报》一致）。
- * 列表 + 生成对话框 + 详情（网页预览、下载 Word / Excel、重新生成）。
+ * 列表（按类型、状态、统计日期、关键词查询，勾选后批量下载 / 删除）+ 生成对话框 + 详情（网页预览、下载 Word / Excel、重新生成）
+ * + 修改（报告信息和各段文字；表格只能去掉条目、改舆情概要）。
  */
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Download, FileText, RefreshCw, Trash2 } from "lucide-react";
-import type { Paged, Platform, ReportContent, ReportKind, ReportRow, ReportSummary, ReportView } from "../../../shared/types.ts";
-import { OPINION_LEVEL_TEXT, PLATFORM_LABEL, PLATFORMS, REPORT_KIND_TEXT } from "../../../shared/types.ts";
+import { ArrowDown, ArrowLeft, ArrowUp, Download, FileText, Pencil, Plus, RefreshCw, Trash2, Undo2 } from "lucide-react";
+import type { BriefStatus, Paged, Platform, Region, ReportContent, ReportKind, ReportPatch, ReportRow, ReportSection, ReportSummary, ReportView } from "../../../shared/types.ts";
+import { OPINION_LEVEL_TEXT, PLATFORM_LABEL, PLATFORMS, REGIONS, REPORT_KIND_TEXT } from "../../../shared/types.ts";
 import { api, qs } from "../lib/api.ts";
 import { useApi } from "../lib/hooks.ts";
-import { fmtAgo, fmtNum, shiftDay, todayDay } from "../lib/format.ts";
+import { fmtAgo, fmtNum, fmtTime, shiftDay, todayDay } from "../lib/format.ts";
 import { navigate } from "../lib/router.ts";
 import { loadTibetSettings } from "../lib/tibet.ts";
-import { Button, Dialog, Empty, ErrorNote, Field, OriginLink, Pager, Panel, Segmented, Spinner, Toggle, cx, useToast } from "../ui.tsx";
+import { Button, Dialog, Empty, ErrorNote, Field, OriginLink, Panel, Segmented, Spinner, Toggle, cx, useToast } from "../ui.tsx";
+import { Checkbox, FormItem, LinkButton, Pagination, SearchForm, TD, TH, Toolbar, useSelection } from "../components/AdminTable.tsx";
 import { useProjects } from "../App.tsx";
 
 const KINDS: ReportKind[] = ["daily", "weekly", "monthly", "special"];
@@ -183,45 +185,170 @@ export function GenerateReportDialog({ open, onClose }: { open: boolean; onClose
 }
 
 /* ------------------------------------------------------------------ *
- * 列表
+ * 列表：查询、批量下载、批量删除
  * ------------------------------------------------------------------ */
 
+type ListFilters = { kind: ReportKind | ""; status: BriefStatus | ""; from: string; to: string; q: string };
+const NO_FILTERS: ListFilters = { kind: "", status: "", from: "", to: "", q: "" };
+const STATUS_TEXT: Record<BriefStatus, string> = { generating: "生成中…", ready: "已生成", failed: "生成失败" };
+type ZipFormats = "docx" | "xlsx" | "docx,xlsx";
+
+/** 批量下载：服务端把选中的报告打成 ZIP（没生成好的跳过）；用 fetch 下载，出错时能提示原因而不是打开一页报错 */
+async function downloadZip(ids: number[], formats: ZipFormats): Promise<{ count: number; skipped: number }> {
+  const res = await fetch(`/api/reports/export.zip${qs({ ids: ids.join(","), formats })}`, { credentials: "same-origin" });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(data?.error ?? `下载失败（HTTP ${res.status}）`);
+  }
+  const blob = await res.blob();
+  const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/i.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "") || "西藏文旅舆情报告.zip";
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  return { count: Number(res.headers.get("x-report-count") ?? 0), skipped: Number(res.headers.get("x-report-skipped") ?? 0) };
+}
+
+const linkCls = "rounded px-1 text-[13px] text-ink-2 underline-offset-2 hover:text-ink hover:underline";
+
 export function ReportsPage() {
-  const [kind, setKind] = useState<ReportKind | "all">("all");
+  const toast = useToast();
+  const [draft, setDraft] = useState<ListFilters>(NO_FILTERS);
+  const [applied, setApplied] = useState<ListFilters>(NO_FILTERS);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [open, setOpen] = useState(false);
-  const list = useApi<Paged<ReportSummary>>(`/api/reports${qs({ kind: kind === "all" ? undefined : kind, page, pageSize: 20 })}`);
-  const generating = (list.data?.items ?? []).some((r) => r.status === "generating");
+  const [toDelete, setToDelete] = useState<ReportSummary[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const list = useApi<Paged<ReportSummary>>(`/api/reports${qs({ ...applied, page, pageSize })}`);
+  const items = useMemo(() => list.data?.items ?? [], [list.data]);
+  const pageIds = useMemo(() => items.map((r) => r.id), [items]);
+  const sel = useSelection(pageIds);
+  const chosen = items.filter((r) => sel.selected.has(r.id));
+  const ready = chosen.filter((r) => r.status === "ready");
+  const filtered = JSON.stringify(applied) !== JSON.stringify(NO_FILTERS);
+
+  useEffect(() => sel.clear(), [applied, page, pageSize]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 删光了最后一页：退回上一页
+  useEffect(() => {
+    if (list.data && !list.data.items.length && page > 1) setPage((p) => p - 1);
+  }, [list.data, page]);
+  const generating = items.some((r) => r.status === "generating");
   useEffect(() => {
     if (!generating) return;
     const t = setInterval(() => void list.reload(), 3_000);
     return () => clearInterval(t);
   }, [generating, list.reload]);
+
+  const set = (k: keyof ListFilters, v: string) => setDraft((d) => ({ ...d, [k]: v }));
+  const search = () => {
+    setApplied(draft);
+    setPage(1);
+  };
+  const reset = () => {
+    setDraft(NO_FILTERS);
+    setApplied(NO_FILTERS);
+    setPage(1);
+  };
+
+  const download = async (formats: ZipFormats) => {
+    if (!ready.length) return;
+    setBusy(true);
+    try {
+      const r = await downloadZip(
+        ready.map((x) => x.id),
+        formats,
+      );
+      const skipped = chosen.length - ready.length + r.skipped;
+      toast(`已打包 ${r.count} 份报告${skipped ? `，${skipped} 份还没生成好，已跳过` : ""}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (rows: ReportSummary[]) => {
+    setToDelete(null);
+    setBusy(true);
+    try {
+      const r = await api.post<{ deleted: number }>("/api/reports/batch-delete", { ids: rows.map((x) => x.id) });
+      toast(`已删除 ${r.deleted} 份报告`);
+      sel.clear();
+      await list.reload();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <div className="max-w-[1180px]">
-      <header className="mb-4 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-[26px] font-bold">报告中心</h1>
-          <p className="mt-1.5 max-w-[62em] text-ink-2">
-            按以往的《西藏文旅舆情监测日报 / 周报 / 月报 / 专报》版式生成报告：数字由系统统计，分析研判由 AI 撰写（没配 AI 时按规则生成），可下载 Word 和 Excel（全部明细、阅读量、互动量、原文链接）。
-          </p>
-        </div>
-        <Button variant="primary" icon={<FileText className="size-4" aria-hidden />} onClick={() => setOpen(true)}>
-          生成报告
-        </Button>
+    <div className="max-w-[1240px]">
+      <header className="mb-4">
+        <h1 className="text-[26px] font-bold">报告中心</h1>
+        <p className="mt-1.5 max-w-[66em] text-ink-2">
+          按以往的《西藏文旅舆情监测日报 / 周报 / 月报 / 专报》版式生成报告：数字由系统统计，分析研判由 AI 撰写（没配 AI 时按规则生成），生成后可以修改文字，下载 Word 和 Excel（全部明细、阅读量、互动量、原文链接），勾选多份可以打包下载。
+        </p>
       </header>
-      <div className="mb-3">
-        <Segmented
-          label="报告类型"
-          value={kind}
-          onChange={(v) => {
-            setKind(v);
-            setPage(1);
-          }}
-          options={[{ value: "all" as const, label: "全部" }, ...KINDS.map((k) => ({ value: k, label: REPORT_KIND_TEXT[k] }))]}
-        />
-      </div>
-      <Panel bodyClass="p-0">
+
+      <SearchForm onSearch={search} onReset={reset}>
+        <FormItem label="类型" width="w-28">
+          <select className="field !py-1 text-[13px]" value={draft.kind} onChange={(e) => set("kind", e.target.value)}>
+            <option value="">全部</option>
+            {KINDS.map((k) => (
+              <option key={k} value={k}>
+                {REPORT_KIND_TEXT[k]}
+              </option>
+            ))}
+          </select>
+        </FormItem>
+        <FormItem label="状态" width="w-28">
+          <select className="field !py-1 text-[13px]" value={draft.status} onChange={(e) => set("status", e.target.value)}>
+            <option value="">全部</option>
+            <option value="ready">已生成</option>
+            <option value="generating">生成中</option>
+            <option value="failed">生成失败</option>
+          </select>
+        </FormItem>
+        <div className="flex items-center gap-2 text-[13px]">
+          <span className="shrink-0 text-ink-2">统计日期</span>
+          <input type="date" aria-label="统计日期从" className="field !w-36 !py-1 text-[13px]" value={draft.from} max={draft.to || undefined} onChange={(e) => set("from", e.target.value)} />
+          <span className="text-ink-3">至</span>
+          <input type="date" aria-label="统计日期到" className="field !w-36 !py-1 text-[13px]" value={draft.to} min={draft.from || undefined} onChange={(e) => set("to", e.target.value)} />
+        </div>
+        <FormItem label="关键词" width="w-44">
+          <input className="field !py-1 text-[13px]" value={draft.q} onChange={(e) => set("q", e.target.value)} placeholder="标题或期号，如 第12期" />
+        </FormItem>
+      </SearchForm>
+
+      <section aria-label="报告列表" className="rounded-lg border border-line bg-panel">
+        <Toolbar selected={sel.ids.length} onRefresh={() => void list.reload()} loading={list.loading}>
+          <Button size="sm" variant="primary" icon={<FileText className="size-3.5" aria-hidden />} onClick={() => setOpen(true)}>
+            生成报告
+          </Button>
+          <select
+            aria-label="打包下载选中的报告"
+            title={chosen.length && !ready.length ? "选中的报告还没生成好" : "把选中的报告打包成一个 ZIP 下载"}
+            disabled={!ready.length || busy}
+            className="field !h-7 !w-auto !py-0 text-[13px] disabled:opacity-50"
+            value=""
+            onChange={(e) => e.target.value && void download(e.target.value as ZipFormats)}
+          >
+            <option value="">批量下载…</option>
+            <option value="docx">Word</option>
+            <option value="xlsx">Excel（明细）</option>
+            <option value="docx,xlsx">Word 和 Excel</option>
+          </select>
+          <Button size="sm" variant="danger" disabled={!chosen.length || busy} icon={<Trash2 className="size-3.5" aria-hidden />} onClick={() => setToDelete(chosen)}>
+            删除
+          </Button>
+        </Toolbar>
+
         {list.error && (
           <div className="p-4">
             <ErrorNote message={list.error} onRetry={() => void list.reload()} />
@@ -232,41 +359,130 @@ export function ReportsPage() {
             <Spinner />
           </div>
         )}
-        {list.data && !list.data.items.length && (
+        {list.data && !items.length && (
           <div className="px-4">
-            <Empty title="还没有报告" action={<Button onClick={() => setOpen(true)}>生成第一份</Button>}>
-              日报统计某一天，周报统计截至某天的 7 天，月报统计一个自然月，专报按自选时间段统计官方媒体发布的稿件。
-            </Empty>
+            {filtered ? (
+              <Empty title="没有符合条件的报告" action={<Button onClick={reset}>清空条件</Button>}>
+                换个关键词，或者放宽统计日期。
+              </Empty>
+            ) : (
+              <Empty title="还没有报告" action={<Button onClick={() => setOpen(true)}>生成第一份</Button>}>
+                日报统计某一天，周报统计截至某天的 7 天，月报统计一个自然月，专报按自选时间段统计官方媒体发布的稿件。
+              </Empty>
+            )}
           </div>
         )}
-        {list.data && list.data.items.length > 0 && (
-          <ul className="divide-y divide-line">
-            {list.data.items.map((r) => (
-              <li key={r.id}>
-                <a href={`#/reports/${r.id}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-ink no-underline hover:bg-sunken">
-                  <span className="w-12 shrink-0 rounded bg-sign-wash px-1.5 py-0.5 text-center text-[13px]">{REPORT_KIND_TEXT[r.kind]}</span>
-                  <span className="min-w-0 flex-1 font-medium">{r.title}</span>
-                  <span className="tnum text-[13px] text-ink-2">{rangeLabel(r)}</span>
-                  {r.counts && (
-                    <span className="tnum text-[13px] text-ink-2">
-                      共 {fmtNum(r.counts.total)} 条 · 负面 {fmtNum(r.counts.negative)}
-                    </span>
-                  )}
-                  <span className={cx("text-[13px]", r.status === "failed" ? "text-high" : "text-ink-3")}>
-                    {r.status === "generating" ? "生成中…" : r.status === "failed" ? "生成失败" : fmtAgo(r.finishedAt ?? r.createdAt)}
-                  </span>
-                </a>
-              </li>
-            ))}
-          </ul>
-        )}
-        {list.data && (
-          <div className="border-t border-line px-4 py-2.5">
-            <Pager page={page} pageSize={list.data.pageSize} total={list.data.total} onPage={setPage} />
+        {items.length > 0 && (
+          <div className={cx("overflow-x-auto", list.loading && "opacity-60")}>
+            <table className="w-full min-w-[980px] text-[14px]">
+              <thead className="bg-sunken">
+                <tr>
+                  <th className="w-10 px-3 py-2">
+                    <Checkbox label="选中本页全部" checked={sel.allOnPage} indeterminate={sel.someOnPage} onChange={sel.toggleAll} />
+                  </th>
+                  <th className={TH}>类型</th>
+                  <th className={TH}>标题</th>
+                  <th className={TH}>统计区间</th>
+                  <th className={cx(TH, "text-right")}>条数</th>
+                  <th className={TH}>状态</th>
+                  <th className={TH}>操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {items.map((r) => (
+                  <tr key={r.id} className="hover:bg-sunken/60">
+                    <td className="px-3 py-2.5 align-top">
+                      <Checkbox label={`选中「${r.title}」`} checked={sel.selected.has(r.id)} onChange={(v) => sel.toggle(r.id, v)} />
+                    </td>
+                    <td className={TD}>
+                      <span className="rounded bg-sign-wash px-1.5 py-0.5 text-[13px] whitespace-nowrap">{REPORT_KIND_TEXT[r.kind]}</span>
+                    </td>
+                    <td className={TD}>
+                      <a href={`#/reports/${r.id}`} className="font-medium text-ink no-underline hover:underline">
+                        {r.title}
+                      </a>
+                      <div className="mt-0.5 text-[12px] text-ink-3">
+                        第 {r.issueNo} 期{r.params.scheduled ? " · 定时生成" : ""}
+                        {r.editedAt && ` · 手工修改于 ${fmtTime(r.editedAt)}`}
+                      </div>
+                    </td>
+                    <td className={cx(TD, "tnum text-[13px] whitespace-nowrap text-ink-2")}>{rangeLabel(r)}</td>
+                    <td className={cx(TD, "tnum text-right text-[13px] whitespace-nowrap")}>
+                      {r.counts ? (
+                        <>
+                          共 {fmtNum(r.counts.total)}
+                          <div className="text-ink-3">负面 {fmtNum(r.counts.negative)}</div>
+                        </>
+                      ) : (
+                        <span className="text-ink-3">–</span>
+                      )}
+                    </td>
+                    <td className={cx(TD, "text-[13px] whitespace-nowrap")}>
+                      <span className={r.status === "failed" ? "text-high" : r.status === "generating" ? "text-ink-2" : "text-ink"}>{STATUS_TEXT[r.status]}</span>
+                      <div className="max-w-[14em] truncate text-[12px] text-ink-3" title={r.status === "failed" ? (r.error ?? undefined) : undefined}>
+                        {r.status === "failed" ? r.error ?? "" : fmtAgo(r.finishedAt ?? r.createdAt)}
+                      </div>
+                    </td>
+                    <td className={cx(TD, "whitespace-nowrap")}>
+                      <a href={`#/reports/${r.id}`} className={linkCls}>
+                        查看
+                      </a>
+                      {r.status === "ready" && (
+                        <>
+                          <a href={`#/reports/${r.id}/edit`} className={linkCls}>
+                            修改
+                          </a>
+                          <a href={`/api/reports/${r.id}/export.docx`} className={linkCls} title="下载 Word">
+                            Word
+                          </a>
+                        </>
+                      )}
+                      <LinkButton danger disabled={busy} onClick={() => setToDelete([r])}>
+                        删除
+                      </LinkButton>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
-      </Panel>
+        {list.data && list.data.total > 0 && (
+          <div className="border-t border-line">
+            <Pagination
+              page={page}
+              pageSize={list.data.pageSize}
+              total={list.data.total}
+              onPage={setPage}
+              onPageSize={(n) => {
+                setPageSize(n);
+                setPage(1);
+              }}
+            />
+          </div>
+        )}
+      </section>
+
       <GenerateReportDialog open={open} onClose={() => setOpen(false)} />
+      <Dialog
+        open={toDelete !== null}
+        onClose={() => setToDelete(null)}
+        title={toDelete && toDelete.length === 1 ? "删除这份报告？" : `删除选中的 ${toDelete?.length ?? 0} 份报告？`}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setToDelete(null)}>
+              取消
+            </Button>
+            <Button variant="danger" onClick={() => toDelete && void remove(toDelete)}>
+              删除
+            </Button>
+          </>
+        }
+      >
+        <p className="text-ink-2">
+          {toDelete && toDelete.length === 1 ? `「${toDelete[0]!.title}」` : "选中的报告"}删除后不能恢复。期号不会回退，下一份报告照常往后编号。
+        </p>
+      </Dialog>
     </div>
   );
 }
@@ -538,6 +754,7 @@ export function ReportDetail({ id }: { id: number }) {
   if (!r.data) return <Spinner />;
   const v = r.data;
   const regenerate = async () => {
+    if (v.editedAt && !confirm("这份报告手工修改过。重新生成会按最新的数据整份重写，修改的内容会丢失（期号和标题保留）。继续？")) return;
     setBusy(true);
     try {
       await api.post(`/api/reports/${id}/regenerate`);
@@ -550,9 +767,13 @@ export function ReportDetail({ id }: { id: number }) {
     }
   };
   const remove = async () => {
-    if (!confirm("删除这份报告？")) return;
-    await api.del(`/api/reports/${id}`);
-    navigate("/reports");
+    if (!confirm("删除这份报告？删除后不能恢复。")) return;
+    try {
+      await api.del(`/api/reports/${id}`);
+      navigate("/reports");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    }
   };
   return (
     <div className="max-w-[980px]">
@@ -571,6 +792,9 @@ export function ReportDetail({ id }: { id: number }) {
               <Download className="size-3.5" aria-hidden />
               下载 Excel（明细）
             </a>
+            <Button size="sm" icon={<Pencil className="size-3.5" aria-hidden />} onClick={() => navigate(`/reports/${id}/edit`)} title="修改报告信息和各段文字；表格可以删除条目、改舆情概要">
+              修改
+            </Button>
           </>
         )}
         <Button size="sm" busy={busy} disabled={generating} icon={<RefreshCw className="size-3.5" aria-hidden />} onClick={() => void regenerate()} title="用最新的数据和研判结果重新生成（期号不变）">
@@ -590,12 +814,398 @@ export function ReportDetail({ id }: { id: number }) {
               <p className="mb-4 text-[13px] text-ink-3">
                 {REPORT_KIND_TEXT[v.kind]} · {c.rangeText} · 共 {fmtNum(counts.total)} 条（正面 {fmtNum(counts.positive)}、中性 {fmtNum(counts.neutral + counts.pending)}、负面 {fmtNum(counts.negative)}）
                 {v.aiModel ? ` · 分析由 ${v.aiModel} 撰写` : " · 分析按规则生成"}
+                {v.editedAt && ` · 手工修改于 ${fmtTime(v.editedAt)}`}
               </p>
             )}
             <ReportBody c={c} />
           </>
         )}
       </Panel>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 修改报告：报告信息和各段文字；表格只能删除条目、改舆情概要（标题、传播数据、原文链接来自系统，保证可核验）
+ * ------------------------------------------------------------------ */
+
+type RowDraft = { mentionId: number; title: string; url: string; tag: string | null; platform: Platform; summary: string };
+type EditForm = {
+  title: string;
+  issueNo: string;
+  org: string;
+  recipients: string;
+  issueDay: string;
+  lead: string;
+  /** 一行一段 */
+  overview: string;
+  topicName: string;
+  topicText: string;
+  topicRows: RowDraft[];
+  analysis: ReportSection[];
+  risks: ReportSection[];
+  suggestions: ReportSection[];
+  /** 一行一条 */
+  features: string;
+  hotspots: { region: Region; points: string }[];
+  negatives: RowDraft[];
+  positives: RowDraft[];
+  notices: RowDraft[];
+};
+
+const rowDraft = (r: ReportRow): RowDraft => ({ mentionId: r.mentionId, title: r.title, url: r.url, tag: r.tag, platform: r.platform, summary: r.summary });
+const lines = (s: string) =>
+  s
+    .split("\n")
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+function formOf(v: ReportView, c: ReportContent): EditForm {
+  // 月报的分区域热点：先按报告里的顺序，再补上没有热点的地市（填了就加进去，清空的去掉）
+  const regions = [...c.regionHotspots.map((h) => h.region), ...REGIONS.filter((r) => !c.regionHotspots.some((h) => h.region === r))];
+  return {
+    title: v.title,
+    issueNo: String(v.issueNo),
+    org: c.org,
+    recipients: c.recipients,
+    issueDay: c.issueDay,
+    lead: c.lead,
+    overview: c.overview.join("\n"),
+    topicName: c.topic?.name ?? "",
+    topicText: c.topic?.text ?? "",
+    topicRows: (c.topic?.rows ?? []).map(rowDraft),
+    analysis: c.analysis.map((s) => ({ ...s })),
+    risks: c.risks.map((s) => ({ ...s })),
+    suggestions: c.suggestions.map((s) => ({ ...s })),
+    features: c.features.join("\n"),
+    hotspots: regions.map((region) => ({ region, points: (c.regionHotspots.find((h) => h.region === region)?.points ?? []).join("\n") })),
+    negatives: c.negatives.map(rowDraft),
+    positives: c.positives.map(rowDraft),
+    notices: c.notices.map(rowDraft),
+  };
+}
+
+function patchOf(kind: ReportKind, f: EditForm, hasTopic: boolean): ReportPatch {
+  const rows = (list: RowDraft[]) => list.map((r) => ({ mentionId: r.mentionId, summary: r.summary }));
+  const p: ReportPatch = {
+    title: f.title,
+    issueNo: Number(f.issueNo),
+    org: f.org,
+    recipients: f.recipients,
+    issueDay: f.issueDay,
+    lead: f.lead,
+    overview: lines(f.overview),
+    analysis: f.analysis,
+    risks: f.risks,
+  };
+  if (kind !== "daily") p.suggestions = f.suggestions;
+  if (kind === "monthly") {
+    p.features = lines(f.features);
+    p.regionHotspots = f.hotspots.map((h) => ({ region: h.region, points: lines(h.points) }));
+  } else {
+    p.negatives = rows(f.negatives);
+    p.positives = rows(f.positives);
+  }
+  if (kind === "daily" || kind === "weekly") p.notices = rows(f.notices);
+  if (hasTopic) p.topic = { name: f.topicName, text: f.topicText, rows: rows(f.topicRows) };
+  return p;
+}
+
+/** 一节一节的文字（小标题 + 正文）：可以改、上移下移、删除、添加 */
+function SectionsEditor({ value, onChange, what }: { value: ReportSection[]; onChange: (v: ReportSection[]) => void; what: string }) {
+  const update = (i: number, patch: Partial<ReportSection>) => onChange(value.map((s, k) => (k === i ? { ...s, ...patch } : s)));
+  const move = (i: number, d: -1 | 1) => {
+    const next = [...value];
+    [next[i], next[i + d]] = [next[i + d]!, next[i]!];
+    onChange(next);
+  };
+  return (
+    <div className="space-y-3">
+      {!value.length && <p className="text-[13px] text-ink-3">这一部分没有内容，下载的 Word 里会写「无」或省略。</p>}
+      {value.map((s, i) => (
+        <div key={i} className="rounded-md border border-line p-3">
+          <div className="flex items-center gap-2">
+            <span className="tnum w-6 shrink-0 text-right text-[13px] text-ink-3">{i + 1}</span>
+            <input className="field flex-1" aria-label={`${what}第 ${i + 1} 节的小标题`} placeholder="小标题（可以不填）" value={s.heading} onChange={(e) => update(i, { heading: e.target.value })} />
+            <button type="button" aria-label={`${what}第 ${i + 1} 节上移`} disabled={i === 0} onClick={() => move(i, -1)} className="rounded p-1 text-ink-3 hover:text-ink disabled:opacity-30">
+              <ArrowUp className="size-4" aria-hidden />
+            </button>
+            <button type="button" aria-label={`${what}第 ${i + 1} 节下移`} disabled={i === value.length - 1} onClick={() => move(i, 1)} className="rounded p-1 text-ink-3 hover:text-ink disabled:opacity-30">
+              <ArrowDown className="size-4" aria-hidden />
+            </button>
+            <button type="button" aria-label={`删除${what}第 ${i + 1} 节`} onClick={() => onChange(value.filter((_, k) => k !== i))} className="rounded p-1 text-ink-3 hover:text-high">
+              <Trash2 className="size-4" aria-hidden />
+            </button>
+          </div>
+          <textarea
+            className="field mt-2"
+            aria-label={`${what}第 ${i + 1} 节的正文`}
+            rows={Math.min(14, Math.max(3, Math.ceil(s.body.length / 46) + s.body.split("\n").length - 1))}
+            value={s.body}
+            onChange={(e) => update(i, { body: e.target.value })}
+          />
+        </div>
+      ))}
+      <Button size="sm" icon={<Plus className="size-3.5" aria-hidden />} onClick={() => onChange([...value, { heading: "", body: "" }])}>
+        添加一节
+      </Button>
+    </div>
+  );
+}
+
+/** 表格：只能删除条目、修改舆情概要；删错了可以恢复 */
+function RowsEditor({ rows, original, onChange, what }: { rows: RowDraft[]; original: RowDraft[]; onChange: (v: RowDraft[]) => void; what: string }) {
+  const removed = original.filter((o) => !rows.some((r) => r.mentionId === o.mentionId));
+  const restore = () => onChange(original.map((o) => rows.find((r) => r.mentionId === o.mentionId) ?? o));
+  return (
+    <div>
+      {!rows.length && <p className="text-[13px] text-ink-3">表格里没有条目了，下载的 Word 里这一节写「无」。</p>}
+      <ol className="space-y-2">
+        {rows.map((r, i) => (
+          <li key={r.mentionId} className="flex gap-3 rounded-md border border-line p-3">
+            <span className="tnum w-6 shrink-0 pt-0.5 text-right text-[13px] text-ink-3">{i + 1}</span>
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px]">
+                <OriginLink url={r.url} className="font-medium text-ink underline-offset-2 hover:underline">
+                  {r.tag ? `（${r.tag}）` : ""}
+                  {r.title}
+                </OriginLink>
+                <span className="ml-2 text-[12px] text-ink-3">{PLATFORM_LABEL[r.platform]}</span>
+              </div>
+              <textarea
+                className="field mt-1.5 !min-h-[52px] text-[13px]"
+                aria-label={`${what}第 ${i + 1} 条的舆情概要`}
+                rows={2}
+                value={r.summary}
+                placeholder="舆情概要"
+                onChange={(e) => onChange(rows.map((x) => (x.mentionId === r.mentionId ? { ...x, summary: e.target.value } : x)))}
+              />
+            </div>
+            <button
+              type="button"
+              aria-label={`从${what}里去掉第 ${i + 1} 条`}
+              title="从表格里去掉这一条（不影响采集到的数据）"
+              onClick={() => onChange(rows.filter((x) => x.mentionId !== r.mentionId))}
+              className="h-fit rounded px-1.5 py-0.5 text-[13px] text-ink-2 hover:bg-sunken hover:text-high"
+            >
+              去掉
+            </button>
+          </li>
+        ))}
+      </ol>
+      {removed.length > 0 && (
+        <p className="mt-2 text-[13px] text-ink-3">
+          已去掉 {removed.length} 条。
+          <button type="button" onClick={restore} className="ml-1 inline-flex items-center gap-1 text-ink-2 underline-offset-2 hover:text-ink hover:underline">
+            <Undo2 className="size-3.5" aria-hidden />
+            恢复
+          </button>
+        </p>
+      )}
+    </div>
+  );
+}
+
+const intOk = (s: string) => /^\d{1,6}$/.test(s) && Number(s) > 0;
+const dayOk = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00+08:00`));
+
+export function ReportEditor({ id }: { id: number }) {
+  const toast = useToast();
+  const r = useApi<ReportView>(`/api/reports/${id}`);
+  const [form, setForm] = useState<EditForm | null>(null);
+  const [initial, setInitial] = useState<EditForm | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!r.data?.content || form) return;
+    const f = formOf(r.data, r.data.content);
+    setForm(f);
+    setInitial(f);
+  }, [r.data, form]);
+
+  if (r.error) return <ErrorNote message={r.error} onRetry={() => void r.reload()} />;
+  if (!r.data) return <Spinner />;
+  const v = r.data;
+  const c = v.content;
+  if (v.status !== "ready" || !c) {
+    return (
+      <div className="max-w-[980px]">
+        <Panel>
+          <p className="text-ink-2">{v.status === "generating" ? "报告正在生成，生成好以后才能修改。" : "这份报告没有生成成功，没有可改的内容；可以在报告详情里重新生成。"}</p>
+          <div className="mt-3">
+            <Button size="sm" onClick={() => navigate(`/reports/${id}`)}>
+              回到报告详情
+            </Button>
+          </div>
+        </Panel>
+      </div>
+    );
+  }
+  if (!form || !initial) return <Spinner />;
+
+  const kind = v.kind;
+  const hasTopic = Boolean(c.topic);
+  const dirty = JSON.stringify(patchOf(kind, form, hasTopic)) !== JSON.stringify(patchOf(kind, initial, hasTopic));
+  const problems = [
+    !form.title.trim() && "标题不能为空",
+    !intOk(form.issueNo) && "期号要填正整数",
+    !dayOk(form.issueDay) && "请选择印发日期",
+    !form.org.trim() && "编发单位不能为空",
+    hasTopic && !form.topicName.trim() && "专题名称不能为空",
+  ].filter(Boolean) as string[];
+  const set = <K extends keyof EditForm>(k: K, val: EditForm[K]) => setForm((f) => (f ? { ...f, [k]: val } : f));
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.put<ReportView>(`/api/reports/${id}`, patchOf(kind, form, hasTopic));
+      toast("已保存，下载的 Word 会用修改后的内容");
+      navigate(`/reports/${id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const leave = () => {
+    if (dirty && !confirm("有修改还没保存，确定离开？")) return;
+    navigate(`/reports/${id}`);
+  };
+  const actions = (
+    <div className="flex flex-wrap items-center gap-2">
+      {problems.length > 0 ? <span className="text-[13px] text-high">{problems[0]}</span> : dirty ? <span className="text-[13px] text-ink-3">有修改还没保存</span> : null}
+      <Button size="sm" onClick={leave}>
+        取消
+      </Button>
+      <Button size="sm" variant="primary" busy={saving} disabled={!dirty || problems.length > 0} onClick={() => void save()}>
+        保存
+      </Button>
+    </div>
+  );
+  const tables = kind !== "monthly";
+  const special = kind === "special";
+
+  return (
+    <div className="max-w-[980px]">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="ghost" icon={<ArrowLeft className="size-3.5" aria-hidden />} onClick={leave}>
+          报告详情
+        </Button>
+        <span className="flex-1" />
+        {actions}
+      </div>
+      <h1 className="text-[22px] font-bold">修改报告</h1>
+      <p className="mt-1 mb-4 max-w-[60em] text-[13px] text-ink-2">
+        可以改报告信息和各段文字；表格只能去掉条目、修改舆情概要——标题、传播数据和原文链接来自系统，保证可核验。保存后网页预览和下载的 Word 都用修改后的内容；Excel 明细按当时的数据重新统计，不受影响。「重新生成」会按最新数据整份重写，修改会丢失。
+      </p>
+      {error && (
+        <div className="mb-4">
+          <ErrorNote message={error} />
+        </div>
+      )}
+      <div className="space-y-4">
+        <Panel title="报告信息">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="标题" hint="报告列表里显示的名称" className="sm:col-span-2" error={!form.title.trim() ? "标题不能为空" : null}>
+              <input className="field" maxLength={120} value={form.title} onChange={(e) => set("title", e.target.value)} />
+            </Field>
+            <Field label="期号" hint="报头「（第N期）」和文件名；标题是自动生成的会跟着改" error={intOk(form.issueNo) ? null : "要填正整数"}>
+              <input className="field" inputMode="numeric" value={form.issueNo} onChange={(e) => set("issueNo", e.target.value.replace(/\D/g, ""))} />
+            </Field>
+            <Field label="印发日期" hint="报头和文末「印发」栏的日期" error={dayOk(form.issueDay) ? null : "请选择日期"}>
+              <input type="date" className="field" value={form.issueDay} onChange={(e) => set("issueDay", e.target.value)} />
+            </Field>
+            <Field label="编发单位" error={form.org.trim() ? null : "不能为空"}>
+              <input className="field" maxLength={60} value={form.org} onChange={(e) => set("org", e.target.value)} />
+            </Field>
+            <Field label="报送" hint="文末「报送：」后面的内容">
+              <input className="field" maxLength={300} value={form.recipients} onChange={(e) => set("recipients", e.target.value)} />
+            </Field>
+          </div>
+        </Panel>
+
+        <Panel title={special ? "导语与总体态势" : "导语与概述"}>
+          <div className="space-y-4">
+            <Field label="导语">
+              <textarea className="field" rows={Math.min(10, Math.max(4, Math.ceil(form.lead.length / 46)))} value={form.lead} onChange={(e) => set("lead", e.target.value)} />
+            </Field>
+            <Field label={special ? "1.总体态势" : "导语后的概述"} hint="一行一段">
+              <textarea className="field" rows={Math.min(12, Math.max(3, form.overview.split("\n").length + 1))} value={form.overview} onChange={(e) => set("overview", e.target.value)} />
+            </Field>
+          </div>
+        </Panel>
+
+        {tables && (
+          <>
+            <Panel title={special ? "2.2 负面舆情列表" : "负面舆情top"}>
+              <RowsEditor what="负面舆情表格" rows={form.negatives} original={initial.negatives} onChange={(x) => set("negatives", x)} />
+            </Panel>
+            <Panel title={special ? "2.1 正面舆情列表" : "正面舆情top"}>
+              <RowsEditor what="正面舆情表格" rows={form.positives} original={initial.positives} onChange={(x) => set("positives", x)} />
+            </Panel>
+            {!special && initial.notices.length > 0 && (
+              <Panel title="政务舆情">
+                <RowsEditor what="政务舆情表格" rows={form.notices} original={initial.notices} onChange={(x) => set("notices", x)} />
+              </Panel>
+            )}
+            {hasTopic && (
+              <Panel title="专题">
+                <div className="space-y-4">
+                  <Field label="专题名称" hint="Word 里这一节的标题，例如「冬游西藏」" error={form.topicName.trim() ? null : "不能为空"}>
+                    <input className="field" maxLength={40} value={form.topicName} onChange={(e) => set("topicName", e.target.value)} />
+                  </Field>
+                  <Field label="专题内容">
+                    <textarea className="field" rows={Math.min(10, Math.max(3, Math.ceil(form.topicText.length / 46)))} value={form.topicText} onChange={(e) => set("topicText", e.target.value)} />
+                  </Field>
+                  {initial.topicRows.length > 0 && <RowsEditor what="专题表格" rows={form.topicRows} original={initial.topicRows} onChange={(x) => set("topicRows", x)} />}
+                </div>
+              </Panel>
+            )}
+          </>
+        )}
+
+        {kind === "monthly" && (
+          <Panel title="分区域负面舆情热点梳理">
+            <p className="mb-3 text-[13px] text-ink-3">每个地市一行一条热点；清空的地市不出现在报告里。</p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              {form.hotspots.map((h, i) => (
+                <Field key={h.region} label={h.region === "阿里" ? "阿里地区" : `${h.region}市`}>
+                  <textarea
+                    className="field"
+                    rows={Math.min(8, Math.max(3, h.points.split("\n").length + 1))}
+                    value={h.points}
+                    onChange={(e) => set("hotspots", form.hotspots.map((x, k) => (k === i ? { ...x, points: e.target.value } : x)))}
+                  />
+                </Field>
+              ))}
+            </div>
+          </Panel>
+        )}
+
+        <Panel title={kind === "monthly" ? "负面舆情归类分析" : special ? "2.3–2.4 分析" : "重点舆情问题分析"}>
+          <SectionsEditor what="分析" value={form.analysis} onChange={(x) => set("analysis", x)} />
+        </Panel>
+
+        {kind === "monthly" && (
+          <Panel title="本月舆情传播特征研判">
+            <Field label="传播特征" hint="一行一条，下载时自动编号">
+              <textarea className="field" rows={Math.min(10, Math.max(3, form.features.split("\n").length + 1))} value={form.features} onChange={(e) => set("features", e.target.value)} />
+            </Field>
+          </Panel>
+        )}
+
+        <Panel title={kind === "daily" ? "综合风险研判预判" : kind === "weekly" ? "总结与建议：整体舆情态势" : kind === "monthly" ? "风险综合研判" : "3.舆情研判"}>
+          <SectionsEditor what="研判" value={form.risks} onChange={(x) => set("risks", x)} />
+        </Panel>
+
+        {kind !== "daily" && (
+          <Panel title={kind === "weekly" ? "总结与建议：工作建议" : special ? "4.工作建议" : "工作建议"}>
+            <SectionsEditor what="建议" value={form.suggestions} onChange={(x) => set("suggestions", x)} />
+          </Panel>
+        )}
+      </div>
+      <div className="mt-4 flex justify-end">{actions}</div>
     </div>
   );
 }

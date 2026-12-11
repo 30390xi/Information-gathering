@@ -4,8 +4,9 @@
  *
  * 舆情条目的删除是软删除：条目进回收站，可以恢复；再次采集到同一篇内容也不会重新出现。
  * 内容库的删除是真删除：内容和它在各项目里的命中一起删掉，以后再次采集到会重新入库。
+ * 采集记录的删除只删记录本身，这一轮采集到的内容和舆情不受影响。
  */
-import { nowIso, run } from "./db.ts";
+import { get, nowIso, run } from "./db.ts";
 import { requeueMentions } from "./ai/sentiment.ts";
 import { kickWorkers, rematchItem } from "./collect/runner.ts";
 import { NO_FETCH_PLATFORMS } from "./collect/store.ts";
@@ -80,4 +81,17 @@ export function batchItems(rawIds: unknown, action: unknown): number {
       return n;
     }
   }
+}
+
+/**
+ * 删除采集记录：只删记录本身，这一轮采集到的内容和舆情照常保留（它们记的批次号留着，只是查不到对应的记录，
+ * 和 90 天到期自动清理的效果一样）。进行中的不能删：采集结束时还要把结果写回这条记录。
+ */
+export function deleteRuns(rawIds: unknown): { deleted: number; running: number } {
+  const ids = cleanIds(rawIds);
+  if (!ids.length) return { deleted: 0, running: 0 };
+  const inList = `id IN (${ids.map(() => "?").join(",")})`;
+  const running = get<{ n: number }>(`SELECT COUNT(*) AS n FROM runs WHERE ${inList} AND status = 'running'`, ...ids)?.n ?? 0;
+  const deleted = run(`DELETE FROM runs WHERE ${inList} AND status != 'running'`, ...ids).changes;
+  return { deleted, running };
 }

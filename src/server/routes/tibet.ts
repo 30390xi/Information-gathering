@@ -11,9 +11,11 @@ import { DEFAULT_MEDIA } from "../tibet/media.ts";
 import { getKeywordLibrary, getTibetSettings, saveKeywordLibrary, tagsVersion, updateTibetSettings } from "../tibet/settings.ts";
 import { buildProjectRules, cleanLibrary, mergeLibrary, parseKeywordFile } from "../tibet/keywords.ts";
 import { kickTagging, patchItemTags, pendingTagCount, type TagPatch } from "../tibet/enrich.ts";
-import { createReport, deleteReport, getReport, listReports, parseReportRequest, regenerateReport } from "../report/service.ts";
+import { createReport, deleteReport, deleteReports, getReport, listReports, parseReportRequest, regenerateReport, ReportStateError, updateReport } from "../report/service.ts";
 import { reportDocx, reportFileName } from "../report/render.ts";
 import { regionDailyXlsx, reportXlsx } from "../report/exports.ts";
+import { reportsZip } from "../report/bundle.ts";
+import { cleanIds } from "../manage.ts";
 import { importItems, parseImportFile, type ImportField } from "../collect/import.ts";
 import { cancelBackfill, createBackfill, deleteBackfill, listBackfills, resumeBackfill } from "../collect/official.ts";
 import { xlsxResponse } from "./admin.ts";
@@ -156,10 +158,24 @@ export function registerTibetRoutes(app: Hono): void {
   });
 
   /* ---------- 报告 ---------- */
+  /** 列表：?kind=&status=generating|ready|failed&q=标题或期号&from=&to=（统计区间和这段日期有交集）&page=&pageSize= */
   app.get("/api/reports", (c) => {
-    const k = c.req.query("kind");
-    const kind = k === "daily" || k === "weekly" || k === "monthly" || k === "special" ? (k as ReportKind) : null;
-    return c.json(listReports(kind, Number(c.req.query("page") ?? 1), Number(c.req.query("pageSize") ?? 20)));
+    const q = (k: string) => c.req.query(k);
+    const k = q("kind");
+    const s = q("status");
+    return c.json(
+      listReports(
+        {
+          kind: k === "daily" || k === "weekly" || k === "monthly" || k === "special" ? (k as ReportKind) : null,
+          status: s === "generating" || s === "ready" || s === "failed" ? s : null,
+          q: q("q") ?? null,
+          from: q("from") ?? null,
+          to: q("to") ?? null,
+        },
+        Number(q("page") ?? 1),
+        Number(q("pageSize") ?? 20),
+      ),
+    );
   });
 
   app.post("/api/reports", async (c) => {
@@ -170,9 +186,54 @@ export function registerTibetRoutes(app: Hono): void {
     }
   });
 
+  /** 批量删除：{ ids: [1, 2] } */
+  app.post("/api/reports/batch-delete", async (c) => {
+    try {
+      return c.json({ deleted: deleteReports(cleanIds((await body(c)).ids)) });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /**
+   * 批量下载：?ids=1,2,3&formats=docx,xlsx，打成一个 ZIP（文件名和单份下载一样）。
+   * 没生成好的跳过，响应头 x-report-count / x-report-skipped 是打包、跳过的份数。要注册在 /api/reports/:id 前面。
+   */
+  app.get("/api/reports/export.zip", (c) => {
+    try {
+      const ids = cleanIds((c.req.query("ids") ?? "").split(","));
+      if (!ids.length) throw new Error("请选择要下载的报告");
+      if (ids.length > 100) throw new Error("一次最多下载 100 份");
+      const raw = (c.req.query("formats") ?? "docx").split(",");
+      const formats = (["docx", "xlsx"] as const).filter((f) => raw.includes(f));
+      if (!formats.length) throw new Error("formats 只能是 docx、xlsx");
+      const { buf, included, skipped } = reportsZip(ids, [...formats]);
+      if (!included) return fail(c, "选中的报告都还没生成好（或已删除），没有可下载的文件", 404);
+      const name = `西藏文旅舆情报告（${included}份）${beijingDay(new Date())}.zip`;
+      return c.body(new Uint8Array(buf), 200, {
+        "content-type": "application/zip",
+        "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+        "x-report-count": String(included),
+        "x-report-skipped": String(skipped),
+      });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
   app.get("/api/reports/:id", (c) => {
     const r = getReport(idParam(c));
     return r ? c.json(r) : fail(c, "报告不存在", 404);
+  });
+
+  /** 手工修改（ReportPatch）：报告信息、各段文字；表格只能删条、改舆情概要 */
+  app.put("/api/reports/:id", async (c) => {
+    try {
+      const r = updateReport(idParam(c), await body(c));
+      return r ? c.json(r) : fail(c, "报告不存在", 404);
+    } catch (err) {
+      return fail(c, err, err instanceof ReportStateError ? 409 : 400);
+    }
   });
 
   app.delete("/api/reports/:id", (c) => c.json({ ok: deleteReport(idParam(c)) }));

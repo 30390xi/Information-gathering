@@ -66,7 +66,7 @@ import {
   getItemDetail,
   listItems,
 } from "../queries.ts";
-import { batchItems, batchMentions } from "../manage.ts";
+import { batchItems, batchMentions, deleteRuns } from "../manage.ts";
 import { checkWeiboAccount } from "../collect/search/weibo-account.ts";
 import { alertsOverview, evaluateAlerts, sendTestAlert } from "../alerts/engine.ts";
 import { createBrief, parseBriefRequest, regenerateBrief } from "../brief/service.ts";
@@ -824,4 +824,19 @@ export function registerAdminRoutes(app: Hono): void {
       ),
     ),
   );
+
+  /** 批量删除采集记录：{ ids: [1, 2] } → { deleted, running }（进行中的跳过）；采集到的内容和舆情不受影响 */
+  app.post("/api/runs/batch-delete", async (c) => {
+    try {
+      return c.json(deleteRuns((await body(c)).ids));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.delete("/api/runs/:id", (c) => {
+    const r = deleteRuns([idParam(c)]);
+    if (r.running) return fail(c, "这一轮采集还在进行，结束后才能删除", 409);
+    return r.deleted ? c.json(r) : fail(c, "采集记录不存在", 404);
+  });
 }

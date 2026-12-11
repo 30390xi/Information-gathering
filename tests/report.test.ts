@@ -307,3 +307,141 @@ test("还没研判的单列「待研判」，不当成中性；多数没研判�
   assert.match(v.content!.lead, /多数信息尚待 AI 研判/);
   assert.ok(!/以正面为主/.test(v.content!.lead));
 });
+
+/* ------------------------------------------------------------------ *
+ * 报告管理：查询、修改、批量删除、批量下载
+ * ------------------------------------------------------------------ */
+
+type ListResp = { items: ReportView[]; total: number };
+const put = (path: string, body: unknown) => req(path, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+test("报告列表：按类型、状态、标题关键词、期号、统计日期筛选", async () => {
+  seed(SAMPLE);
+  updateTibetSettings({ report: { issueNext: { daily: 10, weekly: 3 } } });
+  const d1 = await generate({ kind: "daily", endDay: yesterday });
+  const d2 = await generate({ kind: "daily", endDay: shiftDay(yesterday, -1) });
+  const w = await generate({ kind: "weekly", endDay: yesterday });
+  run("UPDATE reports SET status = 'failed', content = NULL WHERE id = ?", d2.id);
+  const ids = async (query: string) => (await json<ListResp>(`/api/reports${query}`)).items.map((r) => r.id);
+  const enc = encodeURIComponent;
+  assert.deepEqual(await ids(""), [w.id, d2.id, d1.id]);
+  assert.deepEqual(await ids("?kind=daily"), [d2.id, d1.id]);
+  assert.deepEqual(await ids("?status=failed"), [d2.id]);
+  assert.deepEqual(await ids("?status=ready&kind=daily"), [d1.id]);
+  assert.deepEqual(await ids(`?q=${enc("周报")}`), [w.id]);
+  assert.deepEqual(await ids(`?q=${enc("第11期")}`), [d2.id]);
+  run("UPDATE reports SET title = '改过名字的日报' WHERE id = ?", d2.id);
+  assert.deepEqual(await ids(`?q=${enc("第11期")}`), [d2.id], "标题里没有期号了，按期号照样找得到");
+  assert.deepEqual(await ids(`?q=${enc("名字")}`), [d2.id]);
+  assert.deepEqual(await ids(`?q=${enc("%")}`), [], "通配符按字面匹配");
+  // 统计区间和 [from, to] 有交集：周报覆盖前 7 天
+  assert.deepEqual(await ids(`?from=${yesterday}&to=${yesterday}`), [w.id, d1.id]);
+  assert.deepEqual(await ids(`?to=${shiftDay(yesterday, -1)}`), [w.id, d2.id]);
+  assert.deepEqual(await ids(`?from=${today}`), []);
+  const page = await json<ListResp>("/api/reports?pageSize=2&page=2");
+  assert.deepEqual([page.total, page.items.map((r) => r.id)], [3, [d1.id]]);
+});
+
+test("修改报告：报告信息和各段文字可改，表格只能删条、改概要；Word 跟着变；重新生成清掉修改", async () => {
+  seed(SAMPLE);
+  const v = await generate({ kind: "daily", endDay: yesterday });
+  const c = v.content!;
+  assert.ok(c.negatives.length >= 2);
+  assert.equal(v.editedAt, null);
+  const keep = c.negatives.slice(1).map((r) => ({ mentionId: r.mentionId, summary: r.summary }));
+  keep[0]!.summary = "人工改写的概要";
+  let r = await put(`/api/reports/${v.id}`, {
+    lead: "人工改写的导语。",
+    analysis: [{ heading: "人工小标题", body: "人工分析正文" }, { heading: " ", body: "" }],
+    risks: [{ heading: "短期风险", body: "人工研判" }],
+    negatives: keep,
+    org: "西藏自治区文化和旅游厅",
+    recipients: "厅领导",
+    issueDay: "2026-12-12",
+    issueNo: 200,
+  });
+  assert.equal(r.status, 200, await r.clone().text());
+  const e = (await r.json()) as ReportView;
+  assert.equal(e.issueNo, 200);
+  assert.match(e.title, /（第200期）/, "自动生成的标题跟着期号改");
+  assert.ok(e.editedAt);
+  const ec = e.content!;
+  assert.equal(ec.lead, "人工改写的导语。");
+  assert.deepEqual(ec.analysis, [{ heading: "人工小标题", body: "人工分析正文" }], "空的一节去掉");
+  assert.equal(ec.negatives.length, c.negatives.length - 1);
+  assert.equal(ec.negatives[0]!.summary, "人工改写的概要");
+  assert.deepEqual([ec.negatives[0]!.url, ec.negatives[0]!.spread], [c.negatives[1]!.url, c.negatives[1]!.spread], "原文链接和数字不变");
+  assert.deepEqual(ec.positives, c.positives, "没传的表格不动");
+  assert.deepEqual(ec.counts, c.counts, "统计数字不能改");
+  assert.equal((await json<ListResp>("/api/reports")).items[0]!.editedAt, e.editedAt, "列表里能看出改过");
+
+  const d = await req(`/api/reports/${v.id}/export.docx`);
+  assert.match(decodeURIComponent(d.headers.get("content-disposition") ?? ""), /日报第200期/);
+  const text = docxParagraphs(readZip(Buffer.from(await d.arrayBuffer()))).join("\n");
+  for (const s of ["人工改写的导语。", "人工小标题", "人工分析正文", "人工研判", "人工改写的概要", "（第200期）", "报送：厅领导", "西藏自治区文化和旅游厅", "2026年12月12日"]) {
+    assert.ok(text.includes(s), `Word 里应有「${s}」`);
+  }
+  assert.ok(!text.includes(c.negatives[0]!.title), "删掉的那条不在 Word 里");
+
+  // 网页表单整份提交：标题原样传回也算没改，照样跟着期号变
+  r = await put(`/api/reports/${v.id}`, { title: e.title, issueNo: 199 });
+  assert.match(((await r.json()) as ReportView).title, /（第199期）/);
+  // 自己起的标题不跟着期号变
+  r = await put(`/api/reports/${v.id}`, { title: "国庆假期日报" });
+  assert.equal(((await r.json()) as ReportView).title, "国庆假期日报");
+  r = await put(`/api/reports/${v.id}`, { issueNo: 201 });
+  assert.deepEqual([((await r.clone().json()) as ReportView).title, ((await r.json()) as ReportView).issueNo], ["国庆假期日报", 201]);
+
+  // 不能新增条目、格式不对的报错；不存在 404；没生成好 409
+  r = await put(`/api/reports/${v.id}`, { negatives: [...keep, { mentionId: 999_999, summary: "编的" }] });
+  assert.equal(r.status, 400);
+  assert.match(((await r.json()) as { error: string }).error, /不能新增/);
+  for (const bad of [{ issueNo: 0 }, { issueDay: "2026/12/1" }, { title: " " }, { lead: "长".repeat(6001) }, { analysis: "不是数组" }]) {
+    assert.equal((await put(`/api/reports/${v.id}`, bad)).status, 400, JSON.stringify(bad).slice(0, 40));
+  }
+  assert.equal((await put("/api/reports/99999", { lead: "x" })).status, 404);
+  for (const [status, msg] of [["generating", /正在生成/], ["failed", /没有生成成功/]] as const) {
+    run("UPDATE reports SET status = ? WHERE id = ?", status, v.id);
+    r = await put(`/api/reports/${v.id}`, { lead: "x" });
+    assert.equal(r.status, 409, status);
+    assert.match(((await r.json()) as { error: string }).error, msg);
+  }
+  run("UPDATE reports SET status = 'ready' WHERE id = ?", v.id);
+
+  // 重新生成：整份重写，手工修改清掉，期号和标题保留
+  assert.equal((await post(`/api/reports/${v.id}/regenerate`, {})).status, 200);
+  await reportQueueIdle();
+  const g = await json<ReportView>(`/api/reports/${v.id}`);
+  assert.equal(g.editedAt, null);
+  assert.match(g.content!.lead, /捕获西藏文旅相关有效信息6条/);
+  assert.equal(g.content!.negatives.length, c.negatives.length);
+  assert.deepEqual([g.issueNo, g.content!.issueNo, g.title], [201, 201, "国庆假期日报"]);
+});
+
+test("批量下载：选中的报告打成 ZIP（同名加序号，没生成好的跳过）；批量删除", async () => {
+  seed(SAMPLE);
+  const a = await generate({ kind: "daily", endDay: yesterday, issueNo: 7 });
+  const b = await generate({ kind: "daily", endDay: yesterday, issueNo: 7 });
+  const f = await generate({ kind: "weekly", endDay: yesterday });
+  run("UPDATE reports SET status = 'failed' WHERE id = ?", f.id);
+  let r = await req(`/api/reports/export.zip?ids=${a.id},${b.id},${f.id},99999&formats=docx,xlsx`);
+  assert.equal(r.status, 200, await r.clone().text());
+  assert.equal(r.headers.get("content-type"), "application/zip");
+  assert.deepEqual([r.headers.get("x-report-count"), r.headers.get("x-report-skipped")], ["2", "2"]);
+  assert.match(decodeURIComponent(r.headers.get("content-disposition") ?? ""), /西藏文旅舆情报告（2份）.*\.zip/);
+  const files = readZip(Buffer.from(await r.arrayBuffer()));
+  const name = `西藏文旅舆情监测日报第7期（${yesterday}）`;
+  assert.deepEqual([...files.keys()].sort(), [`${name}.docx`, `${name}.xlsx`, `${name}（2）.docx`, `${name}（2）.xlsx`].sort());
+  assert.ok(docxParagraphs(readZip(files.get(`${name}.docx`)!)).join("\n").includes("（第7期）"));
+  assert.equal(readXlsx(files.get(`${name}（2）.xlsx`)!)[0]!.name, "舆情明细");
+  r = await req(`/api/reports/export.zip?ids=${a.id}`);
+  assert.deepEqual([...readZip(Buffer.from(await r.arrayBuffer())).keys()], [`${name}.docx`], "默认只要 Word");
+  assert.equal((await req(`/api/reports/export.zip?ids=${f.id}`)).status, 404, "选中的都没生成好");
+  assert.equal((await req("/api/reports/export.zip?ids=")).status, 400);
+  assert.equal((await req(`/api/reports/export.zip?ids=${a.id}&formats=pdf`)).status, 400);
+
+  r = await post("/api/reports/batch-delete", { ids: [a.id, f.id, a.id] });
+  assert.deepEqual(await r.json(), { deleted: 2 });
+  assert.deepEqual((await json<ListResp>("/api/reports")).items.map((x) => x.id), [b.id]);
+  assert.equal((await post("/api/reports/batch-delete", { ids: "1" })).status, 400);
+});

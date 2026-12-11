@@ -1240,6 +1240,34 @@ export type ReportContent = {
   suggestions: ReportSection[];
   writer: "ai" | "rule";
   aiError: string | null;
+  /** 最近一次手工修改的时间；重新生成会清空（内容整份重写） */
+  editedAt?: string | null;
+};
+
+/** 表格里的一条在手工修改时只能改舆情概要（标题、数字、原文链接来自系统，不能改） */
+export type ReportRowEdit = { mentionId: number; summary: string };
+
+/**
+ * 手工修改报告（PUT /api/reports/:id），只传要改的字段：报告信息、各段文字；
+ * 表格传要保留的条目（按传入顺序，没传的删掉），只能删条、改舆情概要，不能新增条目。
+ */
+export type ReportPatch = {
+  title?: string;
+  issueNo?: number;
+  org?: string;
+  recipients?: string;
+  issueDay?: string;
+  lead?: string;
+  overview?: string[];
+  analysis?: ReportSection[];
+  risks?: ReportSection[];
+  suggestions?: ReportSection[];
+  features?: string[];
+  regionHotspots?: { region: Region; points: string[] }[];
+  topic?: { name: string; text: string; rows?: ReportRowEdit[] };
+  negatives?: ReportRowEdit[];
+  positives?: ReportRowEdit[];
+  notices?: ReportRowEdit[];
 };
 
 export type ReportView = {
@@ -1255,6 +1283,8 @@ export type ReportView = {
   finishedAt: string | null;
   aiModel: string | null;
   params: ReportParams;
+  /** 手工修改过的时间（没改过为 null） */
+  editedAt: string | null;
   content: ReportContent | null;
 };
 
