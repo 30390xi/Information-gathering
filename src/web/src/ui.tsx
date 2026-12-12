@@ -262,9 +262,9 @@ function useDialog(open: boolean, onClose: () => void) {
 export function Dialog({ open, onClose, title, children, footer, width = 520 }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode; width?: number }) {
   const ref = useDialog(open, onClose);
   return (
+    // 点遮罩、两侧空白不关闭（填了一半的表单容易误关），只能点右上角 ×、底部按钮或按 Esc
     <dialog
       ref={ref}
-      onClick={(e) => e.target === ref.current && onClose()}
       style={{ maxWidth: `min(${width}px, calc(100vw - 32px))` }}
       className="anim-fade m-auto w-full rounded-lg border border-line bg-panel p-0 text-ink backdrop:bg-black/40"
     >
