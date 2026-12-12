@@ -4,11 +4,11 @@
  * 负面事件先在本地归并：同一篇报道的转载（同项目、同标题指纹）算一组，按风险、转载量、互动量排序，
  * 取前 12 组交给模型合并成最多 3 个事件——模型只能引用这些候选的编号，原文链接由系统附上，避免编造。
  * 没配 AI 或调用失败时，事件取排名最前的 3 组，建议按槽点类别套用规则，简报照样能出。
+ * 用「简报 / 报告撰写」场景的模型（没单独指定时跟随研判），主模型失败自动换备用。
  */
 import { all, parseJson, type Param } from "../db.ts";
-import { aiReady, getAiSettings, type AiSettings } from "../settings.ts";
-import { chatCompletion, usageOfError } from "../ai/client.ts";
-import { recordAiUsage, type TokenUsage } from "../ai/usage.ts";
+import { aiBlockedText, aiReady } from "../settings.ts";
+import { chatCompletionFor, transportFromCaller, type LegacyAiCaller } from "../ai/router.ts";
 import { LABEL_SQL, dailyBuckets, listProjects, type ProjectRow } from "../collect/projects.ts";
 import {
   PLATFORM_LABEL,
@@ -28,7 +28,7 @@ import {
 } from "../../shared/types.ts";
 import { beijingDateTime, compareText, rangeText, type BriefWindow } from "./period.ts";
 
-export type BriefAiCaller = (prompts: { system: string; user: string }, s: AiSettings) => Promise<{ content: string; model: string; usage?: TokenUsage | null }>;
+export type BriefAiCaller = LegacyAiCaller;
 let aiCaller: BriefAiCaller | null = null;
 /** 测试用：替换真实的模型调用 */
 export function setBriefAiForTest(fn: BriefAiCaller | null): void {
@@ -430,16 +430,16 @@ export function parseAiBrief(content: string, candidates: number): AiBrief {
   return { headline, overview: str(o.overview, 400), events, complaints, suggestions };
 }
 
-/** 调一次模型并记下用量（简报撰写） */
-async function callAi(system: string, user: string, s: AiSettings): Promise<{ content: string; model: string }> {
-  try {
-    const r = aiCaller ? await aiCaller({ system, user }, s) : await chatCompletion(s, { system, user }, { maxTokens: 2000 });
-    recordAiUsage({ purpose: "brief", model: s.model, usage: r.usage ?? null, ok: true });
-    return { content: r.content, model: r.model };
-  } catch (err) {
-    recordAiUsage({ purpose: "brief", model: s.model, usage: usageOfError(err), ok: false });
-    throw err;
-  }
+/** 调模型写简报（用量按实际调用的模型记在「简报 / 报告撰写」下）；返回内容解析不了也换备用模型 */
+async function callAi(system: string, user: string, candidates: number): Promise<{ ai: AiBrief; model: string }> {
+  const r = await chatCompletionFor("report", { system, user }, {
+    purpose: "brief",
+    maxTokens: 4096,
+    parse: (content) => parseAiBrief(content, candidates),
+    transport: aiCaller ? transportFromCaller(aiCaller) : undefined,
+    label: "（简报）",
+  });
+  return { ai: r.value, model: r.model };
 }
 
 /* ------------------------------------------------------------------ *
@@ -504,16 +504,14 @@ export async function composeBrief(input: ComposeInput): Promise<{ content: Brie
     aiError,
   });
 
-  const s = getAiSettings();
-  if (!aiCaller && !aiReady(s)) return { content: rule(s.enabled ? "AI 未配置（系统设置 → AI 模型），事件归纳与建议按规则生成" : "AI 研判已关闭，事件归纳与建议按规则生成"), model: null };
+  if (!aiCaller && !aiReady("report")) return { content: rule(`${aiBlockedText("report")}，事件归纳与建议按规则生成`), model: null };
   // 没有任何舆情时不必调用模型
   if (!cur.total) return { content: rule(null), model: null };
 
   const scopeName = scope === "project" ? project!.name : `全部 ${projects.length} 个项目`;
   const payload = buildBriefPayload({ scopeName, project: scope === "project" ? project : null, period, w, cur, prev, projects, groups, complaints: complaintBase });
   try {
-    const { content, model } = await callAi(SYSTEM_PROMPT, payload, s);
-    const ai = parseAiBrief(content, Math.min(groups.length, CANDIDATES));
+    const { ai, model } = await callAi(SYSTEM_PROMPT, payload, Math.min(groups.length, CANDIDATES));
     const events: BriefEvent[] = ai.events.map((e) => {
       const picked = e.refs.map((i) => groups[i]!).filter(Boolean);
       const worst = picked.reduce<Risk>((r, g) => (RISK_WEIGHT[g.risk] > RISK_WEIGHT[r] ? g.risk : r), "none");

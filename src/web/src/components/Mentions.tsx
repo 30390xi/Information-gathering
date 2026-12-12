@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Ban, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, ExternalLink, PanelRight, RotateCcw } from "lucide-react";
 import type { MentionDetail, MentionView, Paged, TextHit } from "../../../shared/types.ts";
-import { PLATFORM_LABEL, PUBLISHER_LABEL, SCORE_TEXT } from "../../../shared/types.ts";
+import { GENRES, MEDIA_LEVEL_TEXT, OPINION_LEVEL_TEXT, PLATFORM_LABEL, PUBLISHER_LABEL, REGION_TAGS, SCORE_TEXT } from "../../../shared/types.ts";
+import { LEVEL_CLASS, useMediaNames } from "../lib/tibet.ts";
 import { api } from "../lib/api.ts";
 import { copyText } from "../lib/clipboard.ts";
 import { BlockDialog, canBlockDomain, type BlockTarget } from "./Blocklist.tsx";
@@ -17,7 +18,7 @@ export async function patchMention(id: number, patch: Patch): Promise<MentionVie
 
 function metricText(m: MentionView["item"]["metrics"]): string[] {
   const out: string[] = [];
-  if (m.views) out.push(`播放 ${fmtNum(m.views)}`);
+  if (m.views) out.push(`阅读 ${fmtNum(m.views)}`);
   if (m.likes) out.push(`点赞 ${fmtNum(m.likes)}`);
   if (m.comments) out.push(`评论 ${fmtNum(m.comments)}`);
   if (m.shares) out.push(`转发 ${fmtNum(m.shares)}`);
@@ -127,14 +128,20 @@ export function MentionRow({ m, onChange, onOpen, showProject = false }: { m: Me
           {m.item.author && m.item.author !== m.item.siteName && <span>{m.item.author}</span>}
           <span title={`入库于 ${fmtTime(m.matchedAt)}`}>{fmtTime(m.item.publishedAt ?? m.item.firstSeenAt)}</span>
           {m.item.metrics.rating !== undefined && <span className="tnum text-ink-2">游客打分 {m.item.metrics.rating}/5</span>}
-          {metrics.slice(0, 3).map((t) => (
-            <span key={t} className="tnum">
-              {t}
+          {m.item.spread.reads > 0 && <span className="tnum">阅读 {fmtNum(m.item.spread.reads)}</span>}
+          {m.item.spread.interactions > 0 && (
+            <span className="tnum" title={metrics.join("，")}>
+              互动 {fmtNum(m.item.spread.interactions)}
             </span>
-          ))}
+          )}
+          {m.item.spread.reprints > 0 && !m.item.spread.shares && <span className="tnum">转载 {m.item.spread.reprints}</span>}
         </div>
         {(m.ai.summary || m.item.summary) && <p className="mt-1.5 line-clamp-2 max-w-[60em] text-[14px] leading-relaxed text-ink-2">{m.ai.summary || m.item.summary}</p>}
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-3">
+          {m.level && <span className={cx("rounded border px-1.5 py-px", LEVEL_CLASS[m.level])}>{OPINION_LEVEL_TEXT[m.level]}</span>}
+          {m.item.tags.heavy && <span className="rounded border border-sign px-1.5 py-px font-medium text-sign">重磅</span>}
+          {m.item.tags.region && <span className="rounded bg-sunken px-1.5 py-0.5 text-ink-2">{m.item.tags.region}</span>}
+          {m.item.tags.media && <span className="rounded bg-sign-wash px-1.5 py-0.5 text-ink">{m.item.tags.media}</span>}
           {m.ai.category && <span className="rounded bg-sunken px-1.5 py-0.5 text-ink-2">{m.ai.category}</span>}
           <RiskTag risk={m.ai.risk} />
           {m.ai.publisher && m.ai.publisher !== "unknown" && <span>{PUBLISHER_LABEL[m.ai.publisher]}发布</span>}
@@ -142,7 +149,17 @@ export function MentionRow({ m, onChange, onOpen, showProject = false }: { m: Me
           {corrected && <span className="text-ink-2">已人工校正</span>}
           {m.ai.status === "pending" && <span>等待 AI 研判</span>}
           {m.ai.status === "failed" && <span className="text-high">研判失败</span>}
-          {m.via === "manual" ? <span>手动补录</span> : m.via === "page" ? <span>景点页点评</span> : m.terms.length > 0 && <span>命中「{m.terms.join("」「")}」</span>}
+          {m.via === "manual" ? (
+            <span>手动补录</span>
+          ) : m.via === "page" ? (
+            <span>景点页点评</span>
+          ) : (
+            m.terms.length > 0 && (
+              <span>
+                命中「{m.terms.slice(0, 6).map((t) => (t.length > 36 ? `${t.slice(0, 36)}…` : t)).join("」「")}」{m.terms.length > 6 ? ` 等 ${m.terms.length} 项` : ""}
+              </span>
+            )
+          )}
         </div>
       </div>
     </li>
@@ -289,6 +306,13 @@ export function MentionDrawer({
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err), "error");
     }
+  };
+  // 改了地市、发布媒体等标注后重新读一次（等级、重磅跟着变）
+  const refresh = async () => {
+    if (!current) return;
+    const d = await api.get<Detail>(`/api/mentions/${current.id}`);
+    setData((cur) => (cur && cur.id === d.id ? d : cur));
+    onChangeRef.current(d);
   };
   const setScore = (s: number) => void apply({ manualScore: s, manualRelevant: true }, `已改为 ${s} 分`, true);
   const toggleIrrelevant = () => {
@@ -489,6 +513,8 @@ export function MentionDrawer({
             />
           </section>
 
+          <TagEditor m={m} disabled={!current} onSaved={() => void refresh()} />
+
           <section aria-label="基本信息">
             <dl className="grid grid-cols-[6em_1fr] gap-x-3 gap-y-1.5 text-[13px]">
               <Meta label="来源">
@@ -508,9 +534,20 @@ export function MentionDrawer({
                 {m.via === "rematch" ? "（规则调整后补录）" : ""}
                 {m.via === "manual" && m.item.sourceId !== "manual" ? "（手动补录到本项目）" : ""}
               </Meta>
-              <Meta label="命中词">{m.terms.length ? m.terms.join("、") : m.via === "manual" ? "手动补录，不按关键词" : m.via === "page" ? "来自本项目的点评页面，不按关键词" : "–"}</Meta>
+              <Meta label="命中词">
+                {m.terms.length ? m.terms.map((t) => (t.length > 48 ? `${t.slice(0, 48)}…` : t)).join("、") : m.via === "manual" ? "手动补录，不按关键词" : m.via === "page" ? "来自本项目的点评页面，不按关键词" : "–"}
+              </Meta>
               {m.item.metrics.rating !== undefined && <Meta label="游客打分">{m.item.metrics.rating} 分（满分 5 分）</Meta>}
-              {metricText(m.item.metrics).length > 0 && <Meta label="互动">{metricText(m.item.metrics).join("，")}</Meta>}
+              <Meta label="传播数据">
+                阅读 {fmtNum(m.item.spread.reads)}，互动 {fmtNum(m.item.spread.interactions)}
+                <span className="text-ink-3">
+                  （点赞 {fmtNum(m.item.spread.likes)}、评论 {fmtNum(m.item.spread.comments)}、转发 {fmtNum(m.item.spread.shares)}、收藏 {fmtNum(m.item.spread.collects)}
+                  {m.item.spread.reprints ? `；全网转载 ${m.item.spread.reprints}` : ""}；平台没有的按 0）
+                </span>
+              </Meta>
+              <Meta label="舆情等级">{m.level ? OPINION_LEVEL_TEXT[m.level] : "–（中性或待研判）"}</Meta>
+              {m.item.tags.section && <Meta label="版面">{m.item.tags.section}</Meta>}
+              {m.item.tags.riskTags.length > 0 && <Meta label="风险子类">{m.item.tags.riskTags.join("、")}</Meta>}
               <Meta label="原文链接">
                 {m.item.url ? (
                   <>
@@ -773,5 +810,90 @@ function Meta({ label, children }: { label: string; children: React.ReactNode })
       <dt className="text-ink-3">{label}</dt>
       <dd className="min-w-0 text-ink">{children}</dd>
     </>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 标注：地市、发布媒体、体裁、重磅（自动标注，可以人工改）
+ * ------------------------------------------------------------------ */
+
+function TagEditor({ m, disabled, onSaved }: { m: MentionView; disabled: boolean; onSaved: () => void }) {
+  const toast = useToast();
+  const mediaNames = useMediaNames();
+  const t = m.item.tags;
+  const save = async (patch: Record<string, unknown>) => {
+    try {
+      await api.patch(`/api/items/${m.item.id}/tags`, patch);
+      toast("标注已保存");
+      onSaved();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+  const manual = (k: "region" | "media" | "genre" | "heavy") => t.manual.includes(k);
+  const auto = (k: "region" | "media" | "genre") =>
+    manual(k) ? (
+      <button type="button" className="ml-1 text-[12px] text-ink-3 underline-offset-2 hover:underline" onClick={() => void save({ [k]: "auto" })}>
+        恢复自动
+      </button>
+    ) : (
+      <span className="ml-1 text-[12px] text-ink-3">自动</span>
+    );
+  return (
+    <section aria-label="标注" className="rounded-md border border-line px-3 py-2.5">
+      <h3 className="mb-2 text-[13px] font-semibold">标注（地市、发布媒体、体裁、重磅）</h3>
+      <div className="grid grid-cols-1 gap-2 text-[13px] sm:grid-cols-2">
+        <label className="flex items-center gap-2">
+          <span className="w-[4.5em] shrink-0 text-ink-3">地市</span>
+          <select className="field !h-8 !py-0" disabled={disabled} value={t.region ?? ""} onChange={(e) => void save({ region: e.target.value || null })}>
+            <option value="">未涉及西藏</option>
+            {REGION_TAGS.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
+          {auto("region")}
+        </label>
+        <label className="flex items-center gap-2">
+          <span className="w-[4.5em] shrink-0 text-ink-3">发布媒体</span>
+          <select className="field !h-8 !py-0" disabled={disabled} value={t.media ?? ""} onChange={(e) => void save({ media: e.target.value || null })}>
+            <option value="">不是官方媒体</option>
+            {[...new Set([...(t.media ? [t.media] : []), ...mediaNames])].map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+          {auto("media")}
+        </label>
+        <label className="flex items-center gap-2">
+          <span className="w-[4.5em] shrink-0 text-ink-3">体裁</span>
+          <select className="field !h-8 !py-0" disabled={disabled} value={t.genre ?? ""} onChange={(e) => void save({ genre: e.target.value || null })}>
+            <option value="">未标注</option>
+            {GENRES.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </select>
+          {auto("genre")}
+        </label>
+        <label className="flex items-center gap-2">
+          <span className="w-[4.5em] shrink-0 text-ink-3">重磅稿件</span>
+          <select
+            className="field !h-8 !py-0"
+            disabled={disabled}
+            value={manual("heavy") ? (t.heavy ? "1" : "0") : ""}
+            onChange={(e) => void save({ heavy: e.target.value === "" ? null : e.target.value === "1" })}
+          >
+            <option value="">按规则判断（目前：{t.heavy ? "是" : "否"}）</option>
+            <option value="1">是</option>
+            <option value="0">否</option>
+          </select>
+        </label>
+      </div>
+      {t.mediaLevel && <p className="mt-1.5 text-[12px] text-ink-3">{MEDIA_LEVEL_TEXT[t.mediaLevel]}</p>}
+    </section>
   );
 }

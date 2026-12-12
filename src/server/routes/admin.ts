@@ -4,17 +4,24 @@
 import type { Context, Hono } from "hono";
 import { authRequired, checkPassword, clientIp, createApiKey, deleteApiKey, endSession, isLoggedIn, listApiKeys, loginLimiter, refreshSession, revokeApiKey, startSession } from "../auth.ts";
 import { displayBoard, parseProjectIds } from "../display.ts";
-import { aiBlockReason, pendingAiCount, requeueMentions } from "../ai/sentiment.ts";
+import { aiBlockReason, kickAi, pendingAiCount, promptPreview, reanalyzeEstimate, requeueMentions, retryPendingNow } from "../ai/sentiment.ts";
 import { testAi } from "../ai/client.ts";
-import { aiUsageStats } from "../ai/usage.ts";
+import { healthOf, markOk } from "../ai/health.ts";
+import { aiUsageStats, deleteAiModelUsage } from "../ai/usage.ts";
 import {
   aiSettingsView,
   cookieStatus,
-  getAiSettings,
+  createAiProfile,
+  deleteAiProfile,
+  duplicateAiProfile,
   getBriefSchedule,
+  listAiProfiles,
+  profileForTest,
+  updateAiProfile,
   getCollectSettings,
   getCookieHeader,
   saveWeiboCheck,
+  getAlertRules,
   updateAlertRules,
   updateAiPricing,
   setCookie,
@@ -24,6 +31,7 @@ import {
   type AiSettingsPatch,
 } from "../settings.ts";
 import {
+  aiFieldsOf,
   createProject,
   deleteProject,
   getProject,
@@ -33,10 +41,12 @@ import {
   updateProject,
   validateProjectInput,
 } from "../collect/projects.ts";
-import { createSource, deleteSource, getSource, listSources, sourceMode, toSourceView, updateSource, validateSourceInput, collectorLastSeen, collectorStatus } from "../collect/sources.ts";
+import { createSource, deleteSource, getSource, listSources, sourceMode, toSourceView, updateSource, validateSourceInput } from "../collect/sources.ts";
+import { collectorLastSeen, listCollectors } from "../collect/collectors.ts";
 import { createManualMention, previewManual } from "../collect/manual.ts";
 import { addToBlocklist, cleanBlocklist, findBlockedMentions, getGlobalBlocklist, purgeBlockedMentions, setGlobalBlocklist } from "../collect/blocklist.ts";
 import { previewRule, rematchProject, runFeed, runProject } from "../collect/runner.ts";
+import { RULE_LIMITS } from "../collect/matcher.ts";
 import { executeSearch, http as baseHttp, throttled } from "../collect/search/index.ts";
 import { fetchFeed, type ListConfig } from "../collect/fetchers.ts";
 import { pendingContentCount } from "../collect/content.ts";
@@ -58,14 +68,19 @@ import {
   getItemDetail,
   listItems,
 } from "../queries.ts";
-import { batchItems, batchMentions } from "../manage.ts";
+import { batchItems, batchMentions, deleteRuns } from "../manage.ts";
 import { checkWeiboAccount } from "../collect/search/weibo-account.ts";
 import { alertsOverview, evaluateAlerts, sendTestAlert } from "../alerts/engine.ts";
 import { createBrief, parseBriefRequest, regenerateBrief } from "../brief/service.ts";
 import { deleteBrief, getBrief, listBriefs } from "../brief/store.ts";
 import { createChannel, deleteChannel, getChannel, listChannels, pushBrief, testChannel, updateChannel, validateChannelInput } from "../brief/push.ts";
-import { AI_PRESETS, isPlatform, type BriefPeriod, type BriefScope, type ItemFilter, type MentionFilter, type Risk, type SentimentLabel } from "../../shared/types.ts";
+import { AI_PRESETS, isOpinionLevel, isPlatform, isRegionTag, type BriefPeriod, type BriefScope, type ItemFilter, type MentionFilter, type Risk, type SentimentLabel } from "../../shared/types.ts";
 import type { SourceRow } from "../collect/sources.ts";
+import { mentionsXlsx } from "../report/exports.ts";
+import { cleanPaperBase, paperLayoutUrl, parsePaperLayout, type PaperConfig } from "../collect/paper.ts";
+import { fetchWeiboUser, type WeiboUserConfig } from "../collect/search/weibo-user.ts";
+import { douyinAccountsOf, kuaishouAccountsOf, weiboAccountsOf, type DouyinUserConfig } from "../collect/official.ts";
+import { beijingDay } from "../collect/projects.ts";
 
 async function body(c: Context): Promise<Record<string, unknown>> {
   const v = await c.req.json().catch(() => null);
@@ -80,6 +95,8 @@ function idParam(c: Context): number {
 function fail(c: Context, err: unknown, status: 400 | 404 | 409 = 400): Response {
   return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
 }
+
+const missingProfile = (err: unknown) => err instanceof Error && err.message === "模型配置不存在";
 
 const LABELS = new Set(["positive", "neutral", "negative", "pending"]);
 const RISKS = new Set(["none", "low", "medium", "high"]);
@@ -113,6 +130,13 @@ export function parseFilter(q: (key: string) => string | undefined): MentionFilt
   if (text) f.q = text.slice(0, 100);
   const sort = q("sort");
   if (sort === "published" || sort === "matched" || sort === "score") f.sort = sort;
+  const region = q("region");
+  if (isRegionTag(region)) f.region = region;
+  const media = q("media");
+  if (media) f.media = media.slice(0, 40);
+  const level = q("level");
+  if (isOpinionLevel(level)) f.level = level;
+  if (q("heavy") === "1") f.heavy = true;
   return f;
 }
 
@@ -139,7 +163,22 @@ async function testSource(raw: Record<string, unknown>): Promise<{ ok: boolean; 
       failStreak: 0,
     };
     let items;
-    if (sourceMode(row.type) === "search") {
+    if (row.type === "paper") {
+      items = await testPaper(row.config as unknown as PaperConfig);
+    } else if (row.type === "weibo_user") {
+      const cfg = row.config as unknown as WeiboUserConfig;
+      const account = weiboAccountsOf(cfg)[0];
+      if (!account) throw new Error("还没有可读取的微博账号（需要填 uid）");
+      items = await fetchWeiboUser(throttled("weibo.com", 2_000), getCookieHeader("weibo"), account, { start: new Date(Date.now() - 30 * 86_400_000), end: new Date(), q: cfg.keywords?.[0] ?? null });
+    } else if (row.type === "douyin_user") {
+      const accounts = douyinAccountsOf(row.config as unknown as DouyinUserConfig);
+      if (!accounts.length) throw new Error("还没有可读取的抖音账号（在「西藏专项设置 → 官方媒体」填上抖音 sec_uid）");
+      return { ok: true, items: [], error: `已就绪（${accounts.length} 个抖音账号）：请在「数据工具 → 补采历史」发起任务，并运行本机采集器 node scripts/local-collector.mjs backfill`, ms: Date.now() - t0 };
+    } else if (row.type === "kuaishou_user") {
+      const accounts = kuaishouAccountsOf(row.config as unknown as DouyinUserConfig);
+      if (!accounts.length) throw new Error("还没有可读取的快手账号（在「西藏专项设置 → 官方媒体」填上快手 eid）");
+      return { ok: true, items: [], error: `已就绪（${accounts.length} 个快手账号）：请在「数据工具 → 补采历史」发起任务，并运行本机采集器 node scripts/local-collector.mjs backfill`, ms: Date.now() - t0 };
+    } else if (sourceMode(row.type) === "search") {
       const query = typeof raw.query === "string" && raw.query.trim() ? raw.query.trim() : "";
       if (!query) throw new Error("请填写一个用来试抓的搜索词");
       items = await executeSearch(row, query, 10, () => undefined);
@@ -151,6 +190,27 @@ async function testSource(raw: Record<string, unknown>): Promise<{ ok: boolean; 
   } catch (err) {
     return { ok: false, items: [], error: err instanceof Error ? err.message : String(err), ms: Date.now() - t0 };
   }
+}
+
+/** 数字报试抓：只读最近一期的第一版（列出稿件，不打开正文），确认地址配置正确 */
+async function testPaper(cfg: PaperConfig) {
+  const base = cleanPaperBase(cfg.baseUrl);
+  const http = throttled(new URL(base).hostname, 500);
+  for (const day of [beijingDay(new Date()), beijingDay(new Date(Date.now() - 86_400_000))]) {
+    const url = paperLayoutUrl(base, day);
+    const res = await http.text(url);
+    if (res.status !== 200) continue;
+    const layout = parsePaperLayout(res.body, url);
+    if (layout.articles.length) return layout.articles.map((a) => ({ url: a.url, title: a.title, siteName: cfg.paperName, section: layout.pageName, platform: "paper" as const }));
+  }
+  throw new Error("最近两天的电子版第一版都没读到稿件，请检查地址（应为到 pc/ 为止的电子版地址）");
+}
+
+export function xlsxResponse(c: Context, buf: Buffer, fileName: string): Response {
+  return c.body(new Uint8Array(buf), 200, {
+    "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(fileName.replace(/[\\/:*?"<>|]/g, "-"))}`,
+  });
 }
 
 export function registerAdminRoutes(app: Hono): void {
@@ -190,10 +250,11 @@ export function registerAdminRoutes(app: Hono): void {
       authRequired: authRequired(),
       scheduler: isSchedulerOn(),
       aiBlockReason: aiBlockReason(),
+      aiHealth: listAiProfiles().map((p) => healthOf(p.id)),
       pendingAi: pendingAiCount(),
       pendingContent: pendingContentCount(),
       collectorLastSeen: collectorLastSeen(),
-      collector: collectorStatus(),
+      collectors: listCollectors(getAlertRules().collector.minutes),
       time: new Date().toISOString(),
     }),
   );
@@ -250,7 +311,34 @@ export function registerAdminRoutes(app: Hono): void {
 
   app.post("/api/projects/:id/reanalyze", async (c) => {
     const b = await body(c);
+    // days：重新研判最近 N 天的全部内容（改了研判口径之后用）；不传时只重排研判失败、被跳过的
+    const days = Math.floor(Number(b.days));
+    if (Number.isFinite(days) && days > 0) {
+      const since = new Date(Date.now() - Math.min(days, 365) * 86_400_000).toISOString();
+      return c.json({ queued: requeueMentions({ projectId: idParam(c), since }) });
+    }
     return c.json({ queued: requeueMentions({ projectId: idParam(c), onlyFailed: b.onlyFailed !== false }) });
+  });
+
+  app.get("/api/projects/:id/reanalyze-estimate", (c) => {
+    const id = idParam(c);
+    return getProject(id) ? c.json(reanalyzeEstimate(id)) : fail(c, "项目不存在", 404);
+  });
+
+  /** 项目设置「查看发给 AI 的提示词」：按表单里还没保存的内容拼出系统提示词，不调用模型 */
+  app.post("/api/ai/prompt-preview", async (c) => {
+    try {
+      const b = await body(c);
+      const prev = Number(b.projectId) ? getProject(Number(b.projectId)) : null;
+      const str = (v: unknown, fallback: string, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : fallback);
+      const keywords = Array.isArray(b.keywords)
+        ? b.keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, RULE_LIMITS.entries)
+        : prev?.keywords ?? [];
+      const draft = { name: str(b.name, prev?.name ?? "", 40), description: str(b.description, prev?.description ?? "", 500), keywords, ...aiFieldsOf(b, prev ?? undefined) };
+      return c.json(promptPreview(draft, prev?.id ?? null));
+    } catch (err) {
+      return fail(c, err);
+    }
   });
 
   app.post("/api/projects/:id/read-all", (c) => c.json({ updated: markAllRead(idParam(c)) }));
@@ -265,6 +353,13 @@ export function registerAdminRoutes(app: Hono): void {
     const filter = parseFilter((k) => c.req.query(k));
     const fold = c.req.query("fold") !== "0";
     return c.json(listMentions(filter, { projectId: idParam(c), fold }, Number(c.req.query("page") ?? 1), Number(c.req.query("pageSize") ?? 30)));
+  });
+
+  app.get("/api/projects/:id/export.xlsx", (c) => {
+    const p = getProject(idParam(c));
+    if (!p) return fail(c, "项目不存在", 404);
+    const buf = mentionsXlsx(parseFilter((k) => c.req.query(k)), { projectId: p.id, fold: c.req.query("fold") === "1" });
+    return xlsxResponse(c, buf, `${p.name}-舆情-${new Date().toISOString().slice(0, 10)}.xlsx`);
   });
 
   app.get("/api/projects/:id/export.csv", (c) => {
@@ -317,6 +412,12 @@ export function registerAdminRoutes(app: Hono): void {
     const csv = exportMentionsCsv(parseFilter((k) => c.req.query(k)), { projectId, fold: c.req.query("fold") === "1" });
     const name = encodeURIComponent(`采集结果-${new Date().toISOString().slice(0, 10)}.csv`);
     return c.body(csv, 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename*=UTF-8''${name}` });
+  });
+
+  app.get("/api/mentions/export.xlsx", (c) => {
+    const projectId = Number(c.req.query("projectId") ?? 0) || null;
+    const buf = mentionsXlsx(parseFilter((k) => c.req.query(k)), { projectId, fold: c.req.query("fold") === "1" });
+    return xlsxResponse(c, buf, `采集结果-${new Date().toISOString().slice(0, 10)}.xlsx`);
   });
 
   app.post("/api/mentions/batch", async (c) => {
@@ -438,21 +539,71 @@ export function registerAdminRoutes(app: Hono): void {
 
   app.put("/api/settings/ai", async (c) => {
     try {
-      return c.json(updateAiSettings((await body(c)) as AiSettingsPatch));
+      const r = updateAiSettings((await body(c)) as AiSettingsPatch);
+      kickAi();
+      return c.json(r);
     } catch (err) {
       return fail(c, err);
     }
   });
 
+  /** 测试一套模型：profileId 指定已保存的（不传是研判主模型），profile 传表单上还没保存的参数（密钥留空沿用已保存的） */
   app.post("/api/settings/ai/test", async (c) => {
     try {
-      return c.json(await testAi(getAiSettings()));
+      const { profile, saved } = profileForTest(await body(c));
+      const r = await testAi(profile);
+      // 测的就是已保存的配置且连通了：解除它的冷却
+      if (saved && r.ok) markOk(profile.id);
+      return c.json({ ...r, profileName: profile.name });
     } catch (err) {
       return fail(c, err);
+    }
+  });
+
+  /* 多套模型配置：新增、修改（密钥留空不改）、复制、删除（场景里引用的一并移除） */
+  app.post("/api/settings/ai/profiles", async (c) => {
+    try {
+      return c.json(createAiProfile(await body(c)));
+    } catch (err) {
+      return fail(c, err, missingProfile(err) ? 404 : 400);
+    }
+  });
+
+  app.put("/api/settings/ai/profiles/:id", async (c) => {
+    try {
+      return c.json(updateAiProfile(c.req.param("id"), await body(c)));
+    } catch (err) {
+      return fail(c, err, missingProfile(err) ? 404 : 400);
+    }
+  });
+
+  app.post("/api/settings/ai/profiles/:id/duplicate", (c) => {
+    try {
+      return c.json(duplicateAiProfile(c.req.param("id")));
+    } catch (err) {
+      return fail(c, err, missingProfile(err) ? 404 : 400);
+    }
+  });
+
+  app.delete("/api/settings/ai/profiles/:id", (c) => {
+    try {
+      return c.json(deleteAiProfile(c.req.param("id")));
+    } catch (err) {
+      return fail(c, err, missingProfile(err) ? 404 : 400);
     }
   });
 
   app.get("/api/ai/usage", (c) => c.json(aiUsageStats(Number(c.req.query("days") ?? 7))));
+
+  app.post("/api/ai/retry-pending", (c) => c.json({ ok: true, ...retryPendingNow() }));
+
+  app.delete("/api/ai/usage/model", (c) => {
+    const model = (c.req.query("model") ?? "").trim();
+    if (!model) return c.json({ error: "缺少 model 参数" }, 400);
+    const deleted = deleteAiModelUsage(model);
+    updateAiPricing({ models: { [model]: null } });
+    return c.json({ ok: true, deleted });
+  });
 
   app.put("/api/settings/ai-pricing", async (c) => {
     try {
@@ -683,4 +834,19 @@ export function registerAdminRoutes(app: Hono): void {
       ),
     ),
   );
+
+  /** 批量删除采集记录：{ ids: [1, 2] } → { deleted, running }（进行中的跳过）；采集到的内容和舆情不受影响 */
+  app.post("/api/runs/batch-delete", async (c) => {
+    try {
+      return c.json(deleteRuns((await body(c)).ids));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.delete("/api/runs/:id", (c) => {
+    const r = deleteRuns([idParam(c)]);
+    if (r.running) return fail(c, "这一轮采集还在进行，结束后才能删除", 409);
+    return r.deleted ? c.json(r) : fail(c, "采集记录不存在", 404);
+  });
 }

@@ -1,0 +1,54 @@
+name: Collector package
+
+# 本机采集器安装包在真的 Windows、macOS 上走一遍：下载运行环境、打包、解压、用安装包里的启动文件启动、
+# 连上舆情系统、自检时打开一次 Chrome、开机自启开了又关、退出（tests/smoke/collector-package.ts）。
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/**"
+      - "src/server/collector/**"
+      - "src/server/collect/collectors.ts"
+      - "src/server/routes/collector.ts"
+      - "src/server/lib/zip.ts"
+      - "tests/smoke/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/collector-package.yml"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/**"
+      - "src/server/collector/**"
+      - "src/server/collect/collectors.ts"
+      - "src/server/routes/collector.ts"
+      - "src/server/lib/zip.ts"
+      - "tests/smoke/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/collector-package.yml"
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: 打包、解压、启动、自检
+        run: node tests/smoke/collector-package.ts
+        env:
+          COLLECTOR_NODE_MIRROR: https://nodejs.org/dist

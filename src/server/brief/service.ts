@@ -6,7 +6,7 @@
  * 还有内容在等 AI 研判，最多再等 30 分钟，让数字更完整。生成后按各渠道的推送规则自动推送。
  */
 import { all, get, getSetting, nowIso, run, setSetting } from "../db.ts";
-import { aiReady, getAiSettings, getBriefSchedule } from "../settings.ts";
+import { aiReady, getBriefSchedule } from "../settings.ts";
 import { beijingDay, getProject, listProjects } from "../collect/projects.ts";
 import type { BriefPeriod, BriefScope, BriefTrigger, BriefView } from "../../shared/types.ts";
 import { composeBrief } from "./compose.ts";
@@ -161,7 +161,7 @@ function scheduleSlot(period: BriefPeriod, endDay: string, minutesLate: number, 
   const projects = listProjects();
   if (!projects.length) return;
   const w = briefWindow(period, endDay, now);
-  if (minutesLate < MAX_WAIT_FOR_AI_MIN && aiReady(getAiSettings()) && pendingAiIn(w) > 0) return;
+  if (minutesLate < MAX_WAIT_FOR_AI_MIN && aiReady("sentiment") && pendingAiIn(w) > 0) return;
   setSetting(marker, endDay);
   const targets: (number | null)[] = [];
   if (s.overview) targets.push(null);

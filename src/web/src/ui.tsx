@@ -262,9 +262,9 @@ function useDialog(open: boolean, onClose: () => void) {
 export function Dialog({ open, onClose, title, children, footer, width = 520 }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode; width?: number }) {
   const ref = useDialog(open, onClose);
   return (
+    // 点遮罩、两侧空白不关闭（填了一半的表单容易误关），只能点右上角 ×、底部按钮或按 Esc
     <dialog
       ref={ref}
-      onClick={(e) => e.target === ref.current && onClose()}
       style={{ maxWidth: `min(${width}px, calc(100vw - 32px))` }}
       className="anim-fade m-auto w-full rounded-lg border border-line bg-panel p-0 text-ink backdrop:bg-black/40"
     >
@@ -342,7 +342,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 z-50 flex flex-col gap-2 print:hidden">
+      <div aria-live="polite" className="pointer-events-none fixed top-4 left-1/2 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col items-center gap-2 print:hidden">
         {items.map((t) => (
           <div key={t.id} className="anim-fade pointer-events-auto flex max-w-sm items-start gap-2 rounded-md border border-line bg-panel px-3.5 py-2.5 text-sm shadow-lg">
             {t.kind === "ok" ? <CircleCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden /> : <TriangleAlert className="mt-0.5 size-4 shrink-0 text-high" aria-hidden />}
@@ -375,7 +375,7 @@ const TONE_FILL: Record<Tone, string> = {
   positive: "bg-pos text-white",
   neutral: "bg-neu text-ink",
   negative: "bg-neg text-white",
-  pending: "bg-pend text-ink-2",
+  pending: "bg-pend text-on-pend",
   irrelevant: "border border-line-strong text-ink-3",
 };
 

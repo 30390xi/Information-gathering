@@ -6,6 +6,8 @@ import { createProject, getProject, toProjectViews, updateProject, validateProje
 import { ingestItems, runProject } from "../src/server/collect/runner.ts";
 import { setSearchRunnerForTest } from "../src/server/collect/search/index.ts";
 import { batchItems, batchMentions } from "../src/server/manage.ts";
+import { createApp } from "../src/server/app.ts";
+import { config } from "../src/server/config.ts";
 import { getItemDetail, listItems, listMentions, listRuns, projectStats } from "../src/server/queries.ts";
 import type { RawItem } from "../src/server/collect/types.ts";
 
@@ -103,4 +105,38 @@ test("内容库：按命中情况筛选，删除连带删命中，规则变化�
   assert.equal(batchItems(ids, "fetchContent"), 2);
   assert.equal(all("SELECT id FROM items WHERE content_status = 'pending'").length, 2);
   assert.throws(() => batchItems(Array.from({ length: 501 }, (_, i) => i + 1), "delete"), /最多/);
+});
+
+test("删除采集记录：单条、批量；只删记录，这一轮的内容和舆情照常保留；进行中的不能删", async () => {
+  config.adminPassword = "";
+  const app = createApp({ serveWeb: false });
+  const post = (path: string, body: unknown) => app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const del = (path: string) => app.request(path, { method: "DELETE" });
+  const p = project({ name: "九寨沟", keywords: ["九寨沟"] });
+  setSearchRunnerForTest(async (source) => (source.id === "so360" ? ITEMS : []));
+  const a = (await runProject(p.id, "manual"))!.runId;
+  const b = (await runProject(p.id, "manual"))!.runId;
+  const c = (await runProject(p.id, "manual"))!.runId;
+  run("UPDATE runs SET status = 'running', finished_at = NULL WHERE id = ?", c);
+  const before = { mentions: listMentions({}, { projectId: p.id }).total, ofA: listMentions({ runId: a }, { projectId: p.id }).total, items: listItems({}).total };
+  assert.equal(before.ofA, 3);
+
+  let r = await del(`/api/runs/${a}`);
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { deleted: 1, running: 0 });
+  assert.equal((await del(`/api/runs/${a}`)).status, 404, "已经删了");
+  r = await del(`/api/runs/${c}`);
+  assert.equal(r.status, 409, "进行中的不能删");
+  assert.match(((await r.json()) as { error: string }).error, /还在进行/);
+
+  r = await post("/api/runs/batch-delete", { ids: [b, c, 99_999, b] });
+  assert.deepEqual(await r.json(), { deleted: 1, running: 1 });
+  assert.deepEqual(listRuns({}).items.map((x) => x.id), [c]);
+  assert.deepEqual(
+    { mentions: listMentions({}, { projectId: p.id }).total, ofA: listMentions({ runId: a }, { projectId: p.id }).total, items: listItems({}).total },
+    before,
+    "采集到的内容和舆情不受影响",
+  );
+  assert.equal((await post("/api/runs/batch-delete", { ids: "x" })).status, 400);
+  assert.deepEqual(await (await post("/api/runs/batch-delete", { ids: [] })).json(), { deleted: 0, running: 0 });
 });

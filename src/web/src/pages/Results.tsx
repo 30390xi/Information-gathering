@@ -5,7 +5,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Ban, CheckCheck, Download, FilePlus2, Sparkles, Trash2, Undo2, X } from "lucide-react";
 import type { MentionBatchAction, MentionView, Paged, SourceView } from "../../../shared/types.ts";
-import { PLATFORM_LABEL, PLATFORMS } from "../../../shared/types.ts";
+import { OPINION_LEVEL_TEXT, OPINION_LEVELS, PLATFORM_LABEL, PLATFORMS, REGION_TAGS } from "../../../shared/types.ts";
+import { fmtNum } from "../lib/format.ts";
+import { LEVEL_CLASS, useMediaNames } from "../lib/tibet.ts";
 import { api, qs } from "../lib/api.ts";
 import { useApi } from "../lib/hooks.ts";
 import { fmtTime } from "../lib/format.ts";
@@ -16,8 +18,23 @@ import { Checkbox, FormItem, LinkButton, Pagination, SearchForm, TD, TH, Toolbar
 import { Button, Dialog, Empty, ErrorNote, OriginLink, RiskTag, ScoreTile, Spinner, cx, toneOf, useToast } from "../ui.tsx";
 import { useProjects } from "../App.tsx";
 
-type Filters = { projectId: string; label: string; platform: string; risk: string; aiStatus: string; state: string; q: string; days: string; runId: string; source: string };
-const EMPTY: Filters = { projectId: "", label: "", platform: "", risk: "", aiStatus: "", state: "", q: "", days: "30", runId: "", source: "" };
+type Filters = {
+  projectId: string;
+  label: string;
+  platform: string;
+  risk: string;
+  aiStatus: string;
+  state: string;
+  q: string;
+  days: string;
+  runId: string;
+  source: string;
+  region: string;
+  media: string;
+  level: string;
+  heavy: string;
+};
+const EMPTY: Filters = { projectId: "", label: "", platform: "", risk: "", aiStatus: "", state: "", q: "", days: "30", runId: "", source: "", region: "", media: "", level: "", heavy: "" };
 const KEYS = Object.keys(EMPTY) as (keyof Filters)[];
 
 function fromQuery(q: URLSearchParams): Filters {
@@ -44,6 +61,10 @@ function requestParams(f: Filters, fixedProject?: number) {
     days: f.days === "all" ? undefined : f.days,
     runId: f.runId,
     source: f.source,
+    region: f.region,
+    media: f.media,
+    level: f.level,
+    heavy: f.heavy,
     sort: "matched",
     fold: "0",
   };
@@ -53,6 +74,7 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
   const toast = useToast();
   const { projects, reload: reloadProjects } = useProjects();
   const sources = useApi<SourceView[]>("/api/sources");
+  const mediaNames = useMediaNames();
   const [draft, setDraft] = useState<Filters>(() => fromQuery(query));
   const [applied, setApplied] = useState<Filters>(draft);
   const [page, setPage] = useState(1);
@@ -119,6 +141,7 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
   const inTrash = applied.state === "deleted";
   const none = !sel.ids.length || busy;
   const exportHref = `/api/mentions/export.csv${qs({ ...params })}`;
+  const exportXlsx = `/api/mentions/export.xlsx${qs({ ...params })}`;
 
   return (
     <div>
@@ -173,6 +196,43 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
             <option value="low">低风险</option>
           </select>
         </FormItem>
+        <FormItem label="地市" width="w-28">
+          <select className="field !py-1 text-[13px]" value={draft.region} onChange={(e) => set("region", e.target.value)}>
+            <option value="">全部</option>
+            {REGION_TAGS.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
+        </FormItem>
+        <FormItem label="舆情等级" width="w-32">
+          <select className="field !py-1 text-[13px]" value={draft.level} onChange={(e) => set("level", e.target.value)}>
+            <option value="">全部</option>
+            {OPINION_LEVELS.map((l) => (
+              <option key={l} value={l}>
+                {OPINION_LEVEL_TEXT[l]}
+              </option>
+            ))}
+          </select>
+        </FormItem>
+        <FormItem label="发布媒体" width="w-36">
+          <select className="field !py-1 text-[13px]" value={draft.media} onChange={(e) => set("media", e.target.value)}>
+            <option value="">全部</option>
+            <option value="*">任一官方媒体</option>
+            {mediaNames.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        </FormItem>
+        <FormItem label="重磅" width="w-24">
+          <select className="field !py-1 text-[13px]" value={draft.heavy} onChange={(e) => set("heavy", e.target.value)}>
+            <option value="">全部</option>
+            <option value="1">只看重磅</option>
+          </select>
+        </FormItem>
         <FormItem label="研判" width="w-28">
           <select className="field !py-1 text-[13px]" value={draft.aiStatus} onChange={(e) => set("aiStatus", e.target.value)}>
             <option value="">全部</option>
@@ -195,6 +255,7 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
             <option value="7">近 7 天</option>
             <option value="30">近 30 天</option>
             <option value="90">近 90 天</option>
+            <option value="365">近一年</option>
             <option value="all">全部</option>
           </select>
         </FormItem>
@@ -239,9 +300,16 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
               </Button>
             </>
           )}
-          <a href={exportHref} className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-panel px-2.5 text-[13px] font-medium text-ink no-underline hover:border-ink-3">
+          <a
+            href={exportXlsx}
+            title="Excel：标题、链接、发布时间、正文、作者、省份、城市、采集时间、情感、等级、阅读量、互动量……"
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-panel px-2.5 text-[13px] font-medium text-ink no-underline hover:border-ink-3"
+          >
             <Download className="size-3.5" aria-hidden />
-            导出
+            导出 Excel
+          </a>
+          <a href={exportHref} className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px] text-ink-2 no-underline hover:bg-sunken hover:text-ink">
+            CSV
           </a>
           <Button size="sm" icon={<FilePlus2 className="size-3.5" aria-hidden />} onClick={() => setManualOpen(true)} title="采集源没抓到的重要帖子、公众号文章，粘贴链接或标题正文补进来">
             补录舆情
@@ -313,10 +381,14 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
                         </td>
                       )}
                       <td className={cx(TD, "text-[13px]")}>
-                        <div className="max-w-[10em] truncate">{m.item.siteName || m.item.sourceName}</div>
+                        <div className="max-w-[10em] truncate">{m.item.tags.media ?? (m.item.siteName || m.item.sourceName)}</div>
                         <div className="text-ink-3">
                           {PLATFORM_LABEL[m.item.platform]}
+                          {m.item.tags.region && <span> · {m.item.tags.region}</span>}
                           {m.item.metrics.rating !== undefined && <span className="tnum text-ink-2"> · 打分 {m.item.metrics.rating}/5</span>}
+                        </div>
+                        <div className="tnum text-ink-3">
+                          阅读 {fmtNum(m.item.spread.reads)} · 互动 {fmtNum(m.item.spread.interactions)}
                         </div>
                       </td>
                       <td className={cx(TD, "tnum text-[13px] whitespace-nowrap")}>
@@ -327,6 +399,8 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
                       </td>
                       <td className={cx(TD, "text-[13px]")}>
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          {m.level && <span className={cx("rounded border px-1 text-[12px]", LEVEL_CLASS[m.level])}>{OPINION_LEVEL_TEXT[m.level]}</span>}
+                          {m.item.tags.heavy && <span className="rounded border border-sign px-1 text-[12px] text-sign">重磅</span>}
                           {m.ai.category && <span className="text-ink-2">{m.ai.category}</span>}
                           <RiskTag risk={m.ai.risk} />
                         </div>
@@ -392,6 +466,7 @@ export function ResultsManager({ projectId, query }: { projectId?: number; query
           <Pagination
             page={list.data.page}
             pageSize={pageSize}
+            pageSizes={[10, 20, 50, 100, 500, 1000]}
             total={list.data.total}
             onPage={setPage}
             onPageSize={(n) => {

@@ -12,6 +12,7 @@ import { normText } from "../lib/text.ts";
 import { CONTENT_MAX } from "../lib/article.ts";
 import type { ItemComment, Metrics, Platform } from "../../shared/types.ts";
 import type { RawItem } from "./types.ts";
+import { platformOfUrl } from "./search/deepseek.ts";
 
 export type ItemRow = {
   id: number;
@@ -30,6 +31,7 @@ export type ItemRow = {
   metrics: string;
   image_url: string | null;
   run_id: number | null;
+  section: string | null;
 };
 
 /** 带正文的内容（正文存在 item_bodies 里） */
@@ -115,16 +117,11 @@ export function insertItemWithoutUrl(raw: Omit<RawItem, "url">, source: { id: st
 }
 
 /** 不需要再抓详情页的平台：内容就在搜索结果里（点评），或者服务器打不开详情页（投诉要登录） */
-export const NO_FETCH_PLATFORMS = new Set<Platform>(["weibo", "douyin", "xhs", "video", "review", "complaint"]);
+export const NO_FETCH_PLATFORMS = new Set<Platform>(["weibo", "douyin", "xhs", "kuaishou", "channels", "video", "review", "complaint"]);
 
-/** 微信公众号文章（mp.weixin.qq.com） */
-export function isWechatArticle(url: string): boolean {
-  try {
-    return new URL(url).hostname.toLowerCase() === "mp.weixin.qq.com";
-  } catch {
-    return false;
-  }
-}
+/** 这些平台的源采到的链接按域名重新认平台（360 新闻搜到的可能是公众号、头条号、百家号、数字报……） */
+const GENERIC_PLATFORMS = new Set<Platform>(["news", "web", "other"]);
+
 const MIN_CONTENT = 80;
 
 /** 标题指纹：去掉「_四川在线」「- 网易」这类站名后缀和标点，取前 40 字；太短的标题不参与折叠。 */
@@ -159,13 +156,17 @@ export function upsertItem(raw: RawItem, source: { id: string; platform: Platfor
   const title = cleanText(raw.title, 200);
   if (!title) return null;
   const now = nowIso();
-  // 公众号文章不管从哪个源来（RSS、联网搜索、手动补录），都归到「公众号」
-  const platform = raw.platform ?? (isWechatArticle(url) ? "wechat" : source.platform);
+  // 平台以采集到的为准；通用的新闻、网页源按链接认平台（公众号文章、头条号、百家号、数字报……分别归类）
+  // 360 新闻等搜索源给的平台都是「新闻」：通用平台一律再按链接认一次（网易号、百家号、数字报、公众号……）
+  const given = raw.platform ?? source.platform;
+  const guess = GENERIC_PLATFORMS.has(given) ? platformOfUrl(url) : "news";
+  const platform = guess !== "news" ? guess : given;
   const summary = cleanText(raw.summary ?? "", 1000);
   const content = (raw.content ?? "").trim().slice(0, CONTENT_MAX);
   const metrics = cleanMetrics(raw.metrics);
   const hasMetrics = Object.keys(metrics).length > 0;
   const publishedAt = raw.publishedAt && !Number.isNaN(Date.parse(raw.publishedAt)) ? new Date(raw.publishedAt).toISOString() : null;
+  const section = cleanText(raw.section ?? "", 40) || null;
 
   const existing = get<ItemWithContent>(`${SELECT_ITEM_WITH_BODY} WHERE i.url_key = ?`, key);
   if (existing) {
@@ -179,10 +180,13 @@ export function upsertItem(raw: RawItem, source: { id: string; platform: Platfor
            site_name = COALESCE(site_name, ?),
            author = COALESCE(author, ?),
            image_url = COALESCE(image_url, ?),
-           metrics = CASE WHEN ? THEN ? ELSE metrics END
+           section = COALESCE(section, ?),
+           metrics = CASE WHEN ? THEN ? ELSE metrics END,
+           metrics_at = CASE WHEN ? THEN ? ELSE metrics_at END,
+           tags_v = CASE WHEN ? THEN 0 ELSE tags_v END
          WHERE id = ?`,
         now, summary, fillContent ? 1 : 0, publishedAt, raw.siteName ?? null, raw.author ?? null,
-        sanitizeImageUrl(raw.imageUrl), hasMetrics ? 1 : 0, JSON.stringify(metrics), existing.id,
+        sanitizeImageUrl(raw.imageUrl), section, hasMetrics ? 1 : 0, JSON.stringify(metrics), hasMetrics ? 1 : 0, now, fillContent ? 1 : 0, existing.id,
       );
       if (fillContent) saveItemContent(existing.id, content);
       // 再次采集时带了评论（比如采集器这次打开了详情页）：换成最新的
@@ -197,12 +201,12 @@ export function upsertItem(raw: RawItem, source: { id: string; platform: Platfor
   const id = tx(() => {
     const r = run(
       `INSERT INTO items (url, url_key, title, summary, content_status, author, site_name, platform, source_id, published_at,
-         first_seen_at, last_seen_at, title_fp, metrics, image_url, run_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         first_seen_at, last_seen_at, title_fp, metrics, image_url, run_id, section, metrics_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       url, key, title, summary, contentStatus, cleanText(raw.author ?? "", 80) || null,
       // 点评的标题是点评开头一句，不同游客常常写得一样（「风景很美，值得一去」），不参与转载折叠
       cleanText(raw.siteName ?? "", 60) || null, platform, source.id, publishedAt, now, now, platform === "review" ? "" : titleFingerprint(title),
-      JSON.stringify(metrics), sanitizeImageUrl(raw.imageUrl), runId,
+      JSON.stringify(metrics), sanitizeImageUrl(raw.imageUrl), runId, section, hasMetrics ? now : null,
     );
     const body = contentStatus === "ok" ? content : "";
     if (body || rawJson !== "{}") saveItemContent(r.lastInsertRowid, body, rawJson);

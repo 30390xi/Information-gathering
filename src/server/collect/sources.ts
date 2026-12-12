@@ -9,12 +9,13 @@ import { all, get, getSetting, nowIso, parseJson, run, setSetting } from "../db.
 import { encryptSecret, decryptSecret, randomToken } from "../lib/crypto.ts";
 import { deepseekKeyFromAi, getCookieHeader } from "../settings.ts";
 import { JSON_FIELDS } from "./extract.ts";
+import { cleanPaperBase } from "./paper.ts";
+import { getTibetSettings } from "../tibet/settings.ts";
+import { collectorSeenForSite } from "./collectors.ts";
 import {
   isPlatform,
   isSourceType,
   SOURCE_TYPES,
-  type CollectorSiteStatus,
-  type CollectorStatus,
   type Platform,
   type SourceInput,
   type SourceScope,
@@ -22,6 +23,9 @@ import {
   type SourceView,
   defaultCollectorOptions,
   isCollectorSite,
+  douyinSecUidOf,
+  kuaishouEidOf,
+  weiboUidOf,
   type CollectorOptions,
 } from "../../shared/types.ts";
 
@@ -105,6 +109,8 @@ const SEEDS: Seed[] = [
   { id: "push", name: "接口推送", type: "local", platform: "other", scope: "public", config: { site: "push" }, enabled: true, fetchContent: true, intervalHours: 5, builtin: true },
   // 后台「补录舆情」手动录入的内容
   { id: "manual", name: "手动补录", type: "local", platform: "other", scope: "public", config: { site: "manual" }, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
+  // 「导入数据」：采购的舆情系统（识微、清博等）导出的 Excel / CSV
+  { id: "import", name: "数据导入", type: "local", platform: "other", scope: "public", config: { site: "import" }, enabled: true, fetchContent: false, intervalHours: 5, builtin: true },
 ];
 
 /**
@@ -154,6 +160,73 @@ const EXAMPLES: Seed[] = [
   },
 ];
 
+/**
+ * 西藏文旅专项：人民日报、经济日报电子版（逐版读取，只留写到西藏的稿件，可补采历史），官方媒体微博账号。
+ * 老系统升级时也加上（只加一次，之后可以随意停用或删除）。
+ */
+const TIBET_SEEDS: Seed[] = [
+  {
+    id: "paper-rmrb",
+    name: "人民日报（数字报）",
+    type: "paper",
+    platform: "paper",
+    scope: "public",
+    config: { baseUrl: "http://paper.people.com.cn/rmrb/pc/", paperName: "人民日报", tibetOnly: true },
+    enabled: true,
+    fetchContent: false,
+    intervalHours: 6,
+    builtin: false,
+  },
+  {
+    id: "paper-jjrb",
+    name: "经济日报（数字报）",
+    type: "paper",
+    platform: "paper",
+    scope: "public",
+    config: { baseUrl: "http://paper.ce.cn/pc/", paperName: "经济日报", tibetOnly: true },
+    enabled: true,
+    fetchContent: false,
+    intervalHours: 6,
+    builtin: false,
+  },
+  {
+    id: "weibo-media",
+    name: "官方媒体微博账号",
+    type: "weibo_user",
+    platform: "weibo",
+    scope: "public",
+    config: { fromMedia: true, accounts: [], keywords: ["西藏"], days: 3 },
+    enabled: true,
+    fetchContent: false,
+    intervalHours: 6,
+    builtin: false,
+  },
+  {
+    id: "douyin-media",
+    name: "官方媒体抖音账号",
+    type: "douyin_user",
+    platform: "douyin",
+    scope: "public",
+    config: { fromMedia: true, accounts: [] },
+    enabled: true,
+    fetchContent: false,
+    intervalHours: 12,
+    builtin: false,
+  },
+  {
+    id: "kuaishou-media",
+    name: "官方媒体快手账号",
+    type: "kuaishou_user",
+    platform: "kuaishou",
+    scope: "public",
+    config: { fromMedia: true, accounts: [] },
+    enabled: true,
+    fetchContent: false,
+    intervalHours: 12,
+    builtin: false,
+  },
+];
+
 function insertSeed(s: Seed): void {
   const now = nowIso();
   run(
@@ -171,6 +244,20 @@ export function seedSources(): void {
   if (!getSetting<boolean>("seeded_examples", false)) {
     for (const s of EXAMPLES) insertSeed(s);
     setSetting("seeded_examples", true);
+  }
+  if (!getSetting<boolean>("seeded_tibet", false)) {
+    for (const s of TIBET_SEEDS) insertSeed(s);
+    setSetting("seeded_tibet", true);
+  }
+  if (!getSetting<boolean>("seeded_douyin_media", false)) {
+    const dy = TIBET_SEEDS.find((s) => s.id === "douyin-media");
+    if (dy) insertSeed(dy);
+    setSetting("seeded_douyin_media", true);
+  }
+  if (!getSetting<boolean>("seeded_kuaishou_media", false)) {
+    const ks = TIBET_SEEDS.find((s) => s.id === "kuaishou-media");
+    if (ks) insertSeed(ks);
+    setSetting("seeded_kuaishou_media", true);
   }
 }
 
@@ -216,60 +303,39 @@ export function deepseekKeyFor(source: SourceRow): string {
   return deepseekKeyFromAi();
 }
 
-export function collectorLastSeen(): string | null {
-  return getSetting<string | null>("collector_last_seen", null);
+/** 微博账号源有没有可读的账号：自己填的，或（勾选了时）官方媒体库里填了 uid 的 */
+function weiboUserHasAccounts(source: SourceRow): boolean {
+  const cfg = source.config as { accounts?: { uid?: string }[]; fromMedia?: boolean };
+  if ((cfg.accounts ?? []).some((a) => a.uid)) return true;
+  if (cfg.fromMedia === false) return false;
+  return getTibetSettings().media.some((m) => m.enabled && m.accounts.some((a) => a.platform === "weibo" && a.uid));
 }
 
-export function markCollectorSeen(): void {
-  setSetting("collector_last_seen", nowIso());
+/** 抖音账号源有没有可读的账号：自己填的，或（勾选了时）官方媒体库里填了 sec_uid 的 */
+function douyinUserHasAccounts(source: SourceRow): boolean {
+  const cfg = source.config as { accounts?: { uid?: string }[]; fromMedia?: boolean };
+  if ((cfg.accounts ?? []).some((a) => a.uid)) return true;
+  if (cfg.fromMedia === false) return false;
+  return getTibetSettings().media.some((m) => m.enabled && m.accounts.some((a) => a.platform === "douyin" && a.uid));
 }
 
-type StoredCollector = { heartbeatAt?: string; intervalMinutes?: number; sites?: Record<string, CollectorSiteStatus> };
-
-/**
- * 新版本机采集器每 10 分钟发一次心跳（采集中也发），带上各平台的登录状态，离线能很快发现。
- * 旧版采集器只在每轮开始时取任务（约 5 小时一次），没有心跳。
- */
-export function recordCollectorHeartbeat(body: Record<string, unknown>): CollectorStatus {
-  const prev = getSetting<StoredCollector>("collector_status", {});
-  const minutes = Number(body.intervalMinutes);
-  const sites: Record<string, CollectorSiteStatus> = { ...(prev.sites ?? {}) };
-  if (body.sites && typeof body.sites === "object") {
-    for (const [site, v] of Object.entries(body.sites as Record<string, unknown>)) {
-      if (!/^[a-z]{2,12}$/.test(site) || !v || typeof v !== "object") continue;
-      const o = v as Record<string, unknown>;
-      sites[site] = {
-        ok: o.ok !== false,
-        error: typeof o.error === "string" && o.error ? o.error.slice(0, 120) : null,
-        at: typeof o.at === "string" && !Number.isNaN(Date.parse(o.at)) ? new Date(o.at).toISOString() : nowIso(),
-      };
-    }
-  }
-  // 心跳时间和「最后连接」用同一个时刻（分两次取时钟可能差一毫秒）
-  const now = nowIso();
-  const next: StoredCollector = {
-    heartbeatAt: now,
-    intervalMinutes: Number.isFinite(minutes) && minutes >= 1 && minutes <= 240 ? Math.round(minutes) : prev.intervalMinutes ?? 10,
-    sites,
-  };
-  setSetting("collector_status", next);
-  setSetting("collector_last_seen", now);
-  return collectorStatus();
-}
-
-export function collectorStatus(): CollectorStatus {
-  const s = getSetting<StoredCollector>("collector_status", {});
-  return { lastSeenAt: collectorLastSeen(), heartbeatAt: s.heartbeatAt ?? null, intervalMinutes: s.intervalMinutes ?? null, sites: s.sites ?? {} };
+/** 快手账号源有没有可读的账号：自己填的，或（勾选了时）官方媒体库里填了 eid 的 */
+function kuaishouUserHasAccounts(source: SourceRow): boolean {
+  const cfg = source.config as { accounts?: { uid?: string }[]; fromMedia?: boolean };
+  if ((cfg.accounts ?? []).some((a) => a.uid)) return true;
+  if (cfg.fromMedia === false) return false;
+  return getTibetSettings().media.some((m) => m.enabled && m.accounts.some((a) => a.platform === "kuaishou" && a.uid));
 }
 
 /** 源当前能不能用（缺 Cookie、缺密钥、本机采集器没连上等），用于界面提示与跳过采集。 */
 export function sourceAvailability(source: SourceRow): { available: boolean; reason: string | null } {
-  if (source.type === "weibo" && !getCookieHeader("weibo")) return { available: false, reason: "未配置微博 Cookie" };
+  if ((source.type === "weibo" || source.type === "weibo_user") && !getCookieHeader("weibo")) return { available: false, reason: "未配置微博 Cookie" };
+  if (source.type === "weibo_user" && !weiboUserHasAccounts(source)) return { available: false, reason: "还没有微博账号 uid（在西藏专项设置 → 官方媒体里填）" };
+  if (source.type === "douyin_user" && !douyinUserHasAccounts(source)) return { available: false, reason: "还没有抖音账号 sec_uid（在西藏专项设置 → 官方媒体里填）" };
+  if (source.type === "kuaishou_user" && !kuaishouUserHasAccounts(source)) return { available: false, reason: "还没有快手账号 eid（在西藏专项设置 → 官方媒体里填）" };
   if (source.type === "deepseek" && !deepseekKeyFor(source)) return { available: false, reason: "未配置 DeepSeek 密钥" };
-  if (isCollectorSource(source)) {
-    const seen = collectorLastSeen();
-    if (!seen || Date.now() - Date.parse(seen) > 24 * 3_600_000) return { available: false, reason: "本机采集器 24 小时内没有连接" };
-  }
+  // 负责这个平台的采集器（任何一台）24 小时内联系过才算能用
+  if (isCollectorSource(source) && !collectorSeenForSite(String(source.config.site), 24 * 3_600_000)) return { available: false, reason: "本机采集器 24 小时内没有连接" };
   return { available: true, reason: null };
 }
 
@@ -340,8 +406,89 @@ export function cleanSourceConfig(type: SourceType, input: Record<string, unknow
     case "bili":
     case "weibo":
       return {};
+    case "paper": {
+      const paperName = str(input.paperName, 30);
+      if (!paperName) throw new Error("请填写报纸名称，例如「人民日报」");
+      return { baseUrl: cleanPaperBase(str(input.baseUrl, 300)), paperName, tibetOnly: input.tibetOnly !== false };
+    }
+    case "weibo_user": {
+      // uid 也可以填主页链接；同一个 uid 只留一个；填了名称没填 uid 的报出来（以前悄悄丢掉）；没填名称的用 uid 当名称
+      const accounts: { uid: string; name: string }[] = [];
+      for (const a of Array.isArray(input.accounts) ? input.accounts : []) {
+        if (!a || typeof a !== "object") continue;
+        const o = a as Record<string, unknown>;
+        const name = str(o.name, 40);
+        const uid = weiboUidOf(typeof o.uid === "number" ? String(o.uid) : str(o.uid, 300));
+        if (!uid) {
+          if (name) throw new Error(`微博账号「${name}」还没填 uid：账号主页地址 weibo.com/u/ 后面那串数字，也可以直接粘贴主页链接`);
+          continue;
+        }
+        const same = accounts.find((x) => x.uid === uid);
+        if (same) {
+          if (name && same.name === same.uid) same.name = name;
+          continue;
+        }
+        accounts.push({ uid, name: name || uid });
+      }
+      if (accounts.length > 100) throw new Error(`其它微博账号最多 100 个（现在 ${accounts.length} 个）`);
+      const keywords = (Array.isArray(input.keywords) ? input.keywords : typeof input.keywords === "string" ? input.keywords.split(/[\n,，、]/) : [])
+        .map((k) => String(k).trim().slice(0, 30))
+        .filter(Boolean)
+        .slice(0, 20);
+      const days = Math.min(Math.max(Math.round(Number(input.days ?? 3)) || 3, 1), 30);
+      if (!accounts.length && input.fromMedia === false) throw new Error("请至少填写一个微博账号（uid），或勾选「读取官方媒体库里的微博账号」");
+      return { fromMedia: input.fromMedia !== false, accounts, keywords: [...new Set(keywords)], days };
+    }
+    case "douyin_user": {
+      const accounts: { uid: string; name: string }[] = [];
+      for (const a of Array.isArray(input.accounts) ? input.accounts : []) {
+        if (!a || typeof a !== "object") continue;
+        const o = a as Record<string, unknown>;
+        const name = str(o.name, 40);
+        const uid = douyinSecUidOf(str(o.uid, 300));
+        if (!uid) {
+          if (name) throw new Error(`抖音账号「${name}」还没填 sec_uid：主页地址 douyin.com/user/ 后面 MS4w 开头那串字符，也可以直接粘贴主页链接`);
+          continue;
+        }
+        const same = accounts.find((x) => x.uid === uid);
+        if (same) {
+          if (name && same.name === same.uid) same.name = name;
+          continue;
+        }
+        accounts.push({ uid, name: name || uid });
+      }
+      if (accounts.length > 100) throw new Error(`其它抖音账号最多 100 个（现在 ${accounts.length} 个）`);
+      const keywords = (Array.isArray(input.keywords) ? input.keywords : typeof input.keywords === "string" ? input.keywords.split(/[\n,，、]/) : [])
+        .map((k) => String(k).trim().slice(0, 30))
+        .filter(Boolean)
+        .slice(0, 30);
+      if (!accounts.length && input.fromMedia === false) throw new Error("请至少填写一个抖音账号（sec_uid），或勾选「读取官方媒体库里的抖音账号」");
+      return { fromMedia: input.fromMedia !== false, accounts, ...(keywords.length ? { keywords: [...new Set(keywords)] } : {}) };
+    }
+    case "kuaishou_user": {
+      const accounts: { uid: string; name: string }[] = [];
+      for (const a of Array.isArray(input.accounts) ? input.accounts : []) {
+        if (!a || typeof a !== "object") continue;
+        const o = a as Record<string, unknown>;
+        const name = str(o.name, 40);
+        const uid = kuaishouEidOf(str(o.uid, 300));
+        if (!uid) {
+          if (name) throw new Error(`快手账号「${name}」还没填 eid：主页地址 kuaishou.com/profile/ 后面 3x 开头那串字符，也可以直接粘贴主页链接`);
+          continue;
+        }
+        const same = accounts.find((x) => x.uid === uid);
+        if (same) {
+          if (name && same.name === same.uid) same.name = name;
+          continue;
+        }
+        accounts.push({ uid, name: name || uid });
+      }
+      if (accounts.length > 100) throw new Error(`其它快手账号最多 100 个（现在 ${accounts.length} 个）`);
+      if (!accounts.length && input.fromMedia === false) throw new Error("请至少填写一个快手账号（eid），或勾选「读取官方媒体库里的快手账号」");
+      return { fromMedia: input.fromMedia !== false, accounts };
+    }
     case "local": {
-      const site = isCollectorSite(input.site) || input.site === "push" || input.site === "manual" ? input.site : "douyin";
+      const site = isCollectorSite(input.site) || input.site === "push" || input.site === "manual" || input.site === "import" ? input.site : "douyin";
       if (!isCollectorSite(site)) return { site };
       return { site, ...cleanCollectorOptions(input, site) };
     }

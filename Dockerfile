@@ -25,6 +25,8 @@ RUN npm i -g pnpm@10 \
 COPY --from=build /app/dist ./dist
 COPY src/server ./src/server
 COPY src/shared ./src/shared
+# 本机采集器：后台「本机采集器」页打 Windows / Mac 安装包时要用
+COPY scripts ./scripts
 COPY tsconfig.json ./
 RUN mkdir -p /data
 EXPOSE 8788

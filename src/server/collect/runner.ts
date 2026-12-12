@@ -14,7 +14,7 @@ import { urlKey } from "../lib/normalize.ts";
 import { backoffDelayMs } from "../lib/pool.ts";
 import { compileRule, DocTexts, keywordHits, matchRule } from "./matcher.ts";
 import { effectiveQueries, getProject, listProjects, ruleFor, type ProjectRow } from "./projects.ts";
-import { cleanCollectorOptions, effectiveSources, getSource, isCollectorSource, isPageSource, listSources, markCollectorSeen, recordSourceResult, sourceApplies, sourceAvailability, sourceMode, type SourceRow } from "./sources.ts";
+import { cleanCollectorOptions, effectiveSources, getSource, isCollectorSource, isPageSource, listSources, recordSourceResult, sourceApplies, sourceAvailability, sourceMode, type SourceRow } from "./sources.ts";
 import { reviewSiteOf } from "./review-pages.ts";
 import { executeSearch, http as baseHttp, throttled } from "./search/index.ts";
 import { hostKeyOf } from "../lib/pool.ts";
@@ -24,6 +24,8 @@ import { createMention, getItemWithContent, queueContentFetch, SELECT_ITEM_WITH_
 import { blockedBy, compileBlocklist, getGlobalBlocklist, isEmptyBlocklist, type CompiledBlocklist } from "./blocklist.ts";
 import { runningFeeds, runningProjects } from "./state.ts";
 import type { RawItem } from "./types.ts";
+import { tagItems } from "../tibet/enrich.ts";
+import { fetchPaperFeed, fetchWeiboUserFeed } from "./official.ts";
 import { COLLECTOR_SITES, type CollectorOptions, type ProjectInput, type RunTask } from "../../shared/types.ts";
 
 type Hooks = { afterRun: () => void };
@@ -42,14 +44,14 @@ export function kickWorkers(): void {
  * 采集记录
  * ------------------------------------------------------------------ */
 
-function startRun(kind: "project" | "feed" | "ingest", opts: { projectId?: number | null; sourceId?: string | null; trigger: string }): number {
+export function startRun(kind: "project" | "feed" | "ingest", opts: { projectId?: number | null; sourceId?: string | null; trigger: string }): number {
   return run(
     "INSERT INTO runs (kind, project_id, source_id, trigger, started_at) VALUES (?, ?, ?, ?, ?)",
     kind, opts.projectId ?? null, opts.sourceId ?? null, opts.trigger, nowIso(),
   ).lastInsertRowid;
 }
 
-function finishRun(id: number, r: { status: string; fetched: number; inserted: number; matched: number; error: string | null; tasks: RunTask[] }): void {
+export function finishRun(id: number, r: { status: string; fetched: number; inserted: number; matched: number; error: string | null; tasks: RunTask[] }): void {
   run(
     "UPDATE runs SET finished_at = ?, status = ?, fetched = ?, inserted = ?, matched = ?, error = ?, detail = ? WHERE id = ?",
     nowIso(), r.status, r.fetched, r.inserted, r.matched, r.error ? r.error.slice(0, 500) : null, JSON.stringify(r.tasks).slice(0, 60_000), id,
@@ -84,6 +86,7 @@ export function processItems(items: RawItem[], source: SourceRow, ctx: ProcessCo
   let inserted = 0;
   let matched = 0;
   let blocked = 0;
+  const touched: number[] = [];
   tx(() => {
     for (const raw of items) {
       // 全局黑名单：直接丢弃，不入库、不匹配、不送 AI
@@ -94,6 +97,7 @@ export function processItems(items: RawItem[], source: SourceRow, ctx: ProcessCo
       const up = upsertItem(raw, source, ctx.runId ?? null);
       if (!up) continue;
       if (up.isNew) inserted += 1;
+      touched.push(up.id);
       const texts = new DocTexts({ title: up.item.title, summary: up.item.summary, content: up.item.content });
       let blockedHere = false;
       for (const p of projects) {
@@ -114,6 +118,8 @@ export function processItems(items: RawItem[], source: SourceRow, ctx: ProcessCo
       if (source.fetchContent && mentionCount(up.id) > 0) queueContentFetch(up.item);
     }
   });
+  // 地市、发布媒体、体裁、风险子类：入库时当场标注（报告和看板马上能用）
+  tagItems(touched);
   return { inserted, matched, blocked };
 }
 
@@ -128,6 +134,8 @@ function blocklistFor(p: Pick<ProjectRow, "blockedAuthors" | "blockedDomains">, 
 
 /** 正文抓到后，用完整内容对其它项目再做一次严格匹配。 */
 export function rematchItem(itemId: number): number {
+  // 补到了正文：重新标注地市等（正文里才写出地名的很常见）
+  tagItems([itemId]);
   const item = getItemWithContent(itemId);
   if (!item) return 0;
   const source = getSource(item.source_id);
@@ -301,13 +309,24 @@ async function fillNewContents(items: RawItem[]): Promise<number> {
 export async function runFeed(sourceId: string, trigger: "schedule" | "manual" = "schedule"): Promise<RunSummary | null> {
   const source = getSource(sourceId);
   if (!source || sourceMode(source.type) !== "feed" || runningFeeds.has(sourceId)) return null;
+  // 微博账号源：没配 Cookie 或还没有账号 uid 时安静跳过（不记失败，免得连续报错推送预警），原因在信息源列表里显示
+  if (source.type === "weibo_user" && !sourceAvailability(source).available) {
+    run("UPDATE sources SET next_run_at = ? WHERE id = ?", new Date(Date.now() + source.intervalHours * 3_600_000).toISOString(), sourceId);
+    return null;
+  }
   runningFeeds.add(sourceId);
   const runId = startRun("feed", { sourceId, trigger });
   const t0 = Date.now();
   try {
-    const cfg = source.config as unknown as ListConfig;
-    const items = await fetchFeed(throttled(hostKeyOf(cfg.url, source.id), 3_000, baseHttp()), source.type as "rss" | "html" | "json", cfg, FEED_LIMIT);
-    if (source.fetchContent) await fillNewContents(items);
+    const log = (m: string) => console.log(`[feed ${source.id}] ${m}`);
+    let items: RawItem[];
+    if (source.type === "paper") items = await fetchPaperFeed(source, log);
+    else if (source.type === "weibo_user") items = await fetchWeiboUserFeed(source, log);
+    else {
+      const cfg = source.config as unknown as ListConfig;
+      items = await fetchFeed(throttled(hostKeyOf(cfg.url, source.id), 3_000, baseHttp()), source.type as "rss" | "html" | "json", cfg, FEED_LIMIT);
+    }
+    if (source.fetchContent && source.type !== "paper" && source.type !== "weibo_user") await fillNewContents(items);
     const r = processItems(items, source, { via: "feed", query: null, originProjectId: null, runId });
     const task: RunTask = { sourceId, sourceName: source.name, query: null, status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, blocked: r.blocked, error: null, ms: Date.now() - t0 };
     finishRun(runId, { status: "ok", fetched: items.length, inserted: r.inserted, matched: r.matched, error: null, tasks: [task] });
@@ -332,18 +351,18 @@ export async function runFeed(sourceId: string, trigger: "schedule" | "manual" =
  * 外部推送（本机采集器、采购的数据服务）
  * ------------------------------------------------------------------ */
 
-export type IngestInput = { sourceId: string; projectId: number | null; query: string | null; items: RawItem[] };
+/** anchored：内容直接收进 projectId 这个项目，不看关键词（携程点评按项目的景点页采集；导入的数据已由采购的系统按关键词筛过） */
+export type IngestInput = { sourceId: string; projectId: number | null; query: string | null; items: RawItem[]; anchored?: boolean };
 
 export function ingestItems(input: IngestInput): ProcessResult & { runId: number } {
   const source = getSource(input.sourceId);
   if (!source) throw new Error(`信息源 ${input.sourceId} 不存在`);
   if (!source.enabled) throw new Error(`信息源「${source.name}」已停用`);
-  if (isCollectorSource(source)) markCollectorSeen();
   const project = input.projectId ? getProject(input.projectId) : null;
   if (input.projectId && !project) throw new Error(`项目 ${input.projectId} 不存在`);
   const runId = startRun("ingest", { projectId: project?.id ?? null, sourceId: source.id, trigger: "ingest" });
   // 携程点评：采集器打开的是这个项目自己的景点页，点评不按关键词，直接收进这个项目
-  const anchored = Boolean(project) && isPageSource(source);
+  const anchored = Boolean(project) && (isPageSource(source) || input.anchored === true);
   const r = processItems(input.items, source, { via: anchored ? "page" : "ingest", query: input.query, originProjectId: project?.id ?? null, runId, anchored });
   const task: RunTask = { sourceId: source.id, sourceName: source.name, query: input.query, status: "ok", fetched: input.items.length, inserted: r.inserted, matched: r.matched, blocked: r.blocked, error: null, ms: 0 };
   finishRun(runId, { status: "ok", fetched: input.items.length, inserted: r.inserted, matched: r.matched, error: null, tasks: [task] });

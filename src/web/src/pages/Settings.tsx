@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { CircleCheck, CircleX, Info, PlugZap, TriangleAlert } from "lucide-react";
-import type { AiSettingsView, Blocklist, CollectorStatus, CollectSettings, CookieStatusView, WeiboAccountStatus } from "../../../shared/types.ts";
-import { COLLECTOR_SITE_LABEL } from "../../../shared/types.ts";
+import type { AiProfileHealth, AiSettingsView, Blocklist, CollectSettings, CookieStatusView, WeiboAccountStatus } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
 import type { SettingsSection } from "../lib/router.ts";
 import { useApi } from "../lib/hooks.ts";
-import { daysUntil, fmtAgo, fmtDate, fmtNum } from "../lib/format.ts";
+import { daysUntil, fmtAgo, fmtDate } from "../lib/format.ts";
 import { Button, ErrorNote, Field, Panel, Spinner, Toggle, cx, useToast } from "../ui.tsx";
 import { BriefSettingsSection } from "./BriefSettings.tsx";
-import { AiUsagePanel } from "./AiUsage.tsx";
+import { AiSection, type AiPresets } from "./AiModels.tsx";
+import { CollectorSection } from "./CollectorSettings.tsx";
 import { BlocklistEditor } from "../components/Blocklist.tsx";
 
 type CookieStatus = CookieStatusView;
@@ -17,21 +17,21 @@ type SettingsResponse = {
   collect: CollectSettings;
   blocklist: Blocklist;
   cookies: CookieStatus;
-  presets: Record<string, { label: string; baseUrl: string; model: string; extraBody: string; jsonMode: boolean; hint: string }>;
+  presets: AiPresets;
 };
 
 const SECTION_TITLE: Record<SettingsSection, { title: string; hint: string }> = {
-  ai: { title: "AI 模型", hint: "研判用的大模型。默认 DeepSeek，也可以接任意 OpenAI 兼容的服务；下面能看到近 7 / 30 天的用量与预估费用。" },
+  ai: { title: "AI 模型", hint: "可以保存多套大模型（DeepSeek 或任意 OpenAI 兼容的服务），按场景指定研判、报告撰写各用哪个，主模型出问题自动换备用；下面能看到近 7 / 30 天各模型的用量与预估费用。" },
   collect: { title: "采集与保留", hint: "新项目的默认采集间隔、每次取多少条、正文兜底、数据保留时间，以及全局的作者 / 域名黑名单。" },
   accounts: { title: "平台账号", hint: "需要登录才能搜索的平台（目前是微博）。" },
-  collector: { title: "本机采集器", hint: "抖音、小红书、黑猫投诉、携程点评由放在公司电脑上的采集器采集后回传。" },
+  collector: { title: "本机采集器", hint: "抖音、小红书、黑猫投诉、携程点评由装在常开电脑上的采集器（Windows / Mac 桌面版）采集后推送回来，可以有多台。" },
   brief: { title: "推送与预警", hint: "定时生成舆情日报、周报，系统出问题时实时预警，都推送到企业微信、钉钉、飞书群或自家平台。" },
 };
 
 /** 设置按左侧菜单分成几页，每页只显示一个分区；改完立即生效，重启不丢。 */
 export function SettingsPage({ section }: { section: SettingsSection }) {
   const { data, error, reload } = useApi<SettingsResponse>("/api/settings");
-  const system = useApi<{ collectorLastSeen: string | null; collector: CollectorStatus; aiBlockReason: string | null; pendingAi: number; pendingContent: number; scheduler: boolean }>("/api/system", { refreshMs: 20_000 });
+  const system = useApi<{ aiBlockReason: string | null; aiHealth?: AiProfileHealth[]; pendingAi: number; pendingContent: number; scheduler: boolean }>("/api/system", { refreshMs: 20_000 });
   if (!data) return error ? <ErrorNote message={error} onRetry={() => void reload()} /> : <Spinner />;
   const meta = SECTION_TITLE[section];
   return (
@@ -40,140 +40,29 @@ export function SettingsPage({ section }: { section: SettingsSection }) {
         <h1 className="text-[26px] font-bold">{meta.title}</h1>
         <p className="mt-1.5 text-ink-2">{meta.hint}设置保存在数据库里，改完立即生效。</p>
       </header>
-      {section === "ai" && <AiSection initial={data.ai} presets={data.presets} blockReason={system.data?.aiBlockReason ?? null} pending={system.data?.pendingAi ?? 0} onSaved={() => void reload()} />}
+      {section === "ai" && (
+        <AiSection
+          initial={data.ai}
+          presets={data.presets}
+          blockReason={system.data?.aiBlockReason ?? null}
+          pending={system.data?.pendingAi ?? 0}
+          health={system.data?.aiHealth ?? null}
+          onSaved={() => {
+            void reload();
+            void system.reload();
+          }}
+        />
+      )}
       {section === "collect" && (
         <>
-          <CollectSection initial={data.collect} hasDeepseek={data.ai.hasApiKey && /deepseek\.com/.test(data.ai.baseUrl)} />
+          <CollectSection initial={data.collect} hasDeepseek={data.ai.hasDeepseekKey} />
           <GlobalBlocklistSection initial={data.blocklist} />
         </>
       )}
       {section === "accounts" && <AccountsSection initial={data.cookies} />}
-      {section === "collector" && <CollectorSection lastSeen={system.data?.collectorLastSeen ?? null} status={system.data?.collector ?? null} />}
+      {section === "collector" && <CollectorSection />}
       {section === "brief" && <BriefSettingsSection />}
     </div>
-  );
-}
-
-function AiSection({ initial, presets, blockReason, pending, onSaved }: { initial: AiSettingsView; presets: SettingsResponse["presets"]; blockReason: string | null; pending: number; onSaved: () => void }) {
-  const toast = useToast();
-  const [form, setForm] = useState({ ...initial, apiKey: "" });
-  const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => setForm({ ...initial, apiKey: "" }), [initial]);
-  const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }));
-  const preset = presets[form.preset] ?? presets.custom!;
-
-  const choosePreset = (key: string) => {
-    const p = presets[key];
-    if (!p) return;
-    setForm((f) => ({ ...f, preset: key, baseUrl: p.baseUrl || f.baseUrl, model: p.model || (key === "custom" ? "" : f.model), extraBody: p.extraBody, jsonMode: p.jsonMode }));
-  };
-
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      const { apiKey, ...rest } = form;
-      await api.put<AiSettingsView>("/api/settings/ai", { ...rest, ...(apiKey ? { apiKey } : {}) });
-      toast("AI 设置已保存");
-      onSaved();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const test = async () => {
-    setTesting(true);
-    setTestResult(null);
-    try {
-      await save();
-      const r = await api.post<{ ok: boolean; model: string; ms: number; reply: string }>("/api/settings/ai/test");
-      setTestResult({ ok: r.ok, text: r.ok ? `连接正常：${r.model}，响应 ${(r.ms / 1000).toFixed(1)} 秒` : `能连上，但返回内容不符合预期：${r.reply}` });
-    } catch (err) {
-      setTestResult({ ok: false, text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  return (
-    <section id="ai" className="scroll-mt-20">
-      <Panel title="模型连接" actions={<span className="text-[13px] text-ink-3">今天已研判 <span className="tnum">{fmtNum(initial.usedToday)}</span> 条</span>}>
-        <div className="space-y-4">
-          {blockReason && pending > 0 && (
-            <ErrorNote message={`${blockReason}。现在有 ${pending} 条舆情在等待研判，配置好后会自动处理。`} />
-          )}
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="服务商" hint={preset.hint}>
-              <select className="field" value={form.preset} onChange={(e) => choosePreset(e.target.value)}>
-                {Object.entries(presets).map(([k, p]) => (
-                  <option key={k} value={k}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <label className="flex items-center gap-3 pt-7">
-              <Toggle checked={form.enabled} onChange={(v) => set("enabled", v)} label="启用 AI 研判" />
-              启用 AI 研判
-            </label>
-            <Field label="接口地址" hint="OpenAI 兼容的地址，不要带 /chat/completions">
-              <input className="field" value={form.baseUrl} onChange={(e) => set("baseUrl", e.target.value)} placeholder="https://api.deepseek.com" />
-            </Field>
-            <Field label="模型">
-              <input className="field" value={form.model} onChange={(e) => set("model", e.target.value)} placeholder="deepseek-flash" />
-            </Field>
-            <Field label="密钥" hint={initial.hasApiKey ? `已保存：${initial.apiKeyMasked}。留空表示不修改。` : "本地模型（如 Ollama）可以不填。"}>
-              <input className="field" type="password" autoComplete="off" value={form.apiKey} onChange={(e) => set("apiKey", e.target.value)} placeholder={initial.hasApiKey ? "不修改请留空" : "sk-..."} />
-            </Field>
-            <Field label="每天最多研判" hint="超出后暂停到第二天，防止费用失控">
-              <input type="number" min={0} className="field" value={form.dailyLimit} onChange={(e) => set("dailyLimit", Number(e.target.value))} />
-            </Field>
-          </div>
-          <details className="rounded-md border border-line px-3 py-2">
-            <summary className="cursor-pointer text-[13px] font-medium text-ink-2">高级参数</summary>
-            <div className="mt-3 grid gap-4 pb-1 sm:grid-cols-2">
-              <Field label="每批几条" hint="一次请求研判的条数，越大越省钱但越容易出错">
-                <input type="number" min={1} max={20} className="field" value={form.batchSize} onChange={(e) => set("batchSize", Number(e.target.value))} />
-              </Field>
-              <Field label="超时（秒）">
-                <input type="number" min={10} max={600} className="field" value={form.timeoutSec} onChange={(e) => set("timeoutSec", Number(e.target.value))} />
-              </Field>
-              <Field label="温度" hint="0 最稳定，打分口径最一致">
-                <input type="number" min={0} max={2} step={0.1} className="field" value={form.temperature} onChange={(e) => set("temperature", Number(e.target.value))} />
-              </Field>
-              <label className="flex items-center gap-3 pt-7">
-                <Toggle checked={form.jsonMode} onChange={(v) => set("jsonMode", v)} label="JSON 输出模式" />
-                JSON 输出模式
-              </label>
-              <Field label="额外请求参数（JSON）" hint="原样合并进请求体。DeepSeek 默认用它关闭思考模式，打分又快又便宜。" className="sm:col-span-2">
-                <textarea className="field font-mono text-[13px]" rows={2} value={form.extraBody} onChange={(e) => set("extraBody", e.target.value)} placeholder='{"thinking":{"type":"disabled"}}' />
-              </Field>
-            </div>
-          </details>
-          {error && <ErrorNote message={error} />}
-          {testResult && (
-            <p className={`flex items-start gap-2 text-[14px] ${testResult.ok ? "text-ink" : "text-high"}`}>
-              {testResult.ok && <CircleCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden />}
-              {testResult.text}
-            </p>
-          )}
-          <div className="flex gap-2">
-            <Button variant="primary" busy={saving && !testing} onClick={() => void save()}>
-              保存
-            </Button>
-            <Button busy={testing} icon={<PlugZap className="size-4" aria-hidden />} onClick={() => void test()}>
-              保存并测试连接
-            </Button>
-          </div>
-        </div>
-      </Panel>
-      <AiUsagePanel currentModel={initial.model} />
-    </section>
   );
 }
 
@@ -210,7 +99,7 @@ function CollectSection({ initial, hasDeepseek }: { initial: CollectSettings; ha
             <Toggle checked={form.fetchFallback} onChange={(v) => set("fetchFallback", v)} label="正文抓取失败时用 DeepSeek 兜底" />
             <span>
               正文抓取失败时用 DeepSeek 兜底
-              <span className="block text-[13px] text-ink-3">{hasDeepseek ? "有些媒体网站会拦截程序访问，兜底按次计费，每千次约 0.75 美元" : "需要先在上面配置 DeepSeek 密钥"}</span>
+              <span className="block text-[13px] text-ink-3">{hasDeepseek ? "有些媒体网站会拦截程序访问，兜底按次计费，每千次约 0.75 美元" : "需要先在「AI 模型」里添加一套填了密钥的 DeepSeek 配置"}</span>
             </span>
           </label>
         </div>
@@ -374,78 +263,3 @@ function WeiboStatus({ w, testing }: { w: WeiboAccountStatus; testing: boolean }
   );
 }
 
-const SITE_NAME: Record<string, string> = COLLECTOR_SITE_LABEL;
-
-function CollectorSection({ lastSeen, status }: { lastSeen: string | null; status: CollectorStatus | null }) {
-  const origin = window.location.origin;
-  // 和实时预警同样的判断：有心跳的超过 3 个心跳间隔（至少 30 分钟），旧版采集器超过 12 小时
-  const limitMs = status?.heartbeatAt ? Math.max(30, (status.intervalMinutes ?? 10) * 3) * 60_000 : 12 * 3_600_000;
-  const offline = Boolean(lastSeen && Date.now() - Date.parse(lastSeen) > limitMs);
-  return (
-    <section id="collector" className="scroll-mt-20">
-      <Panel title="安装与运行">
-        <p className="mb-3 text-[14px] text-ink-2">
-          抖音、小红书、黑猫投诉要登录，携程有滑块验证，服务器直接请求拿不到数据。本机采集器运行在一台常开的电脑上，用真实的浏览器（Chrome）登录后按项目搜索词搜索（携程按项目设置里填的景点页读取点评），再把结果推送回来。它低频运行（默认每 5 小时一轮），模拟正常浏览。
-        </p>
-        <div className="mb-4 space-y-1 text-[13px]">
-          {lastSeen ? (
-            offline ? (
-              <p className="flex items-center gap-1.5 text-high">
-                <CircleX className="size-4 shrink-0" aria-hidden />
-                已离线：最近一次连接在 {fmtAgo(lastSeen)}，请检查那台电脑是否开机、采集器是否在运行
-              </p>
-            ) : (
-              <p className="flex items-center gap-1.5">
-                <CircleCheck className="size-4 text-ok" aria-hidden />
-                最近一次连接：{fmtAgo(lastSeen)}
-                {status?.heartbeatAt ? `（每 ${status.intervalMinutes ?? 10} 分钟发一次心跳）` : ""}
-              </p>
-            )
-          ) : (
-            <p className="text-ink-3">还没有连接过。</p>
-          )}
-          {lastSeen && !status?.heartbeatAt && (
-            <p className="flex items-start gap-1.5 text-ink-2">
-              <Info className="mt-0.5 size-4 shrink-0 text-ink-3" aria-hidden />
-              这是旧版采集器，没有心跳，只在每轮开始时连接一次。更新采集器脚本（重新下载本项目的 scripts/local-collector.mjs）后，离线、平台登录失效能在半小时内预警。
-            </p>
-          )}
-          {Object.entries(status?.sites ?? {}).map(([site, st]) => (
-            <p key={site} className={cx("flex items-center gap-1.5", !st.ok && "text-high")}>
-              {st.ok ? <CircleCheck className="size-4 shrink-0 text-ok" aria-hidden /> : <CircleX className="size-4 shrink-0" aria-hidden />}
-              {SITE_NAME[site] ?? site}：{st.ok ? "正常" : `${st.error ?? "采集受阻"}，请在那台电脑上运行 login ${site} 重新登录或手动完成验证`}
-              <span className="text-ink-3">（{fmtAgo(st.at)}）</span>
-            </p>
-          ))}
-        </div>
-        <ol className="list-decimal space-y-3 pl-5 text-[14px] leading-relaxed">
-          <li>
-            在「开放接口」新建一个密钥，权限勾选「推送」。
-          </li>
-          <li>
-            在那台电脑上安装 Node.js 22 以上和 Chrome，下载本项目代码，在项目目录运行 <code className="rounded bg-sunken px-1">npm i playwright</code>。
-          </li>
-          <li>
-            扫码登录（只需一次，登录状态保存在那台电脑上）：
-            <Code text="node scripts/local-collector.mjs login douyin" />
-            <Code text="node scripts/local-collector.mjs login xhs" />
-            <Code text="node scripts/local-collector.mjs login heimao" />
-            黑猫投诉用微博账号扫码登录。携程不登录也能看点评，登录后验证少一些；采集时遇到滑块验证，也是运行
-            <code className="mx-1 rounded bg-sunken px-1">login ctrip</code>
-            打开浏览器手动拖一下。不用的平台可以在「信息源」里停用。
-          </li>
-          <li>
-            启动采集（建议设为开机自启）：
-            <Code text={`SERVER_URL=${origin} API_KEY=yq_... node scripts/local-collector.mjs serve`} />
-            Windows 用 <code className="rounded bg-sunken px-1">set SERVER_URL=...</code> 分行设置后再运行。
-          </li>
-        </ol>
-        <p className="mt-4 text-[13px] text-ink-3">请遵守各平台的用户协议，保持低频；采集量大或要求稳定时，建议改用采购的数据接口（「信息源 → 自定义搜索接口」或开放接口推送）。</p>
-      </Panel>
-    </section>
-  );
-}
-
-function Code({ text }: { text: string }) {
-  return <code className="my-1.5 block rounded-md border border-line bg-sunken px-3 py-1.5 font-mono text-[13px] break-all">{text}</code>;
-}

@@ -2,14 +2,18 @@
  * 读模型：舆情列表、详情、统计、总览、采集记录、导出。管理后台与开放接口共用。
  */
 import { all, get, nowIso, parseJson, run, type Param } from "./db.ts";
-import { aiReady, cookieStatus, getAiSettings } from "./settings.ts";
+import { aiReady, cookieStatus, getAlertRules } from "./settings.ts";
+import { sceneStatus } from "./ai/router.ts";
 import { LABEL_SQL, dailyBuckets, getProject, listProjects, toProjectViews } from "./collect/projects.ts";
 import { compileTerm, findHits, type CompiledTerm, type HitKind } from "./lib/text.ts";
 import { getItemComments } from "./collect/store.ts";
-import { collectorLastSeen, listSources, sourceAvailability } from "./collect/sources.ts";
+import { listSources, sourceAvailability } from "./collect/sources.ts";
+import { collectorLastSeen, listCollectors } from "./collect/collectors.ts";
 import { isSchedulerOn } from "./collect/state.ts";
 import { openAlerts } from "./alerts/engine.ts";
 import { toCsv } from "./lib/csv.ts";
+import { entryHighlightWords, isExpression } from "./collect/matcher.ts";
+import { TAG_COLUMNS_SQL, heavySql, levelOf, levelSql, reprintCounts, spreadOfRow, tagsOfRow, type TagColumns } from "./tibet/tags.ts";
 import {
   PLATFORM_LABEL,
   PUBLISHER_LABEL,
@@ -17,6 +21,8 @@ import {
   SENTIMENT_TEXT,
   isPlatform,
   sentimentLabel,
+  GENRES,
+  OPINION_LEVEL_TEXT,
   type ItemFilter,
   type ItemView,
   type MentionDetail,
@@ -75,12 +81,23 @@ type MentionRow = {
   title_fp: string;
   source_name: string | null;
   project_name: string;
+  label: string;
+  region: string | null;
+  regions: string;
+  media: string | null;
+  media_level: string | null;
+  genre: string | null;
+  section: string | null;
+  risk_tags: string;
+  heavy_manual: number | null;
+  tags_manual: string;
+  metrics_at: string | null;
 };
 
 const SELECT_MENTION = `
   SELECT m.*, i.title, i.url, i.summary AS item_summary, i.author, i.site_name, i.platform AS item_platform,
          i.published_at AS item_published_at, i.first_seen_at, i.image_url, i.metrics, i.content_status,
-         s.name AS source_name, p.name AS project_name
+         ${TAG_COLUMNS_SQL}, s.name AS source_name, p.name AS project_name
     FROM mentions m
     JOIN items i ON i.id = m.item_id
     JOIN projects p ON p.id = m.project_id
@@ -90,9 +107,19 @@ function bool(v: number | null): boolean | null {
   return v === null ? null : v === 1;
 }
 
-function toMentionView(r: MentionRow, dupCount = 0): MentionView {
+/** 内容的标注和统一口径的传播数据 */
+function tagFields(r: TagColumns, reprints: Map<string, number>, title: string) {
+  const cols: TagColumns = { ...r, title };
+  const spread = spreadOfRow(cols, reprints);
+  return { spread, tags: tagsOfRow(cols, spread) };
+}
+
+function toMentionView(r: MentionRow, dupCount = 0, reprints: Map<string, number> = new Map()): MentionView {
   const effScore = r.manual_sentiment ?? r.sentiment;
   const effRelevant = r.manual_relevant ?? r.relevant;
+  const platform = (isPlatform(r.item_platform) ? r.item_platform : "other") as Platform;
+  const { spread, tags } = tagFields(r, reprints, r.title);
+  const label = (["positive", "neutral", "negative", "pending", "irrelevant"].includes(r.label) ? r.label : "pending") as Parameters<typeof levelOf>[0];
   return {
     id: r.id,
     projectId: r.project_id,
@@ -119,6 +146,7 @@ function toMentionView(r: MentionRow, dupCount = 0): MentionView {
     manual: { score: r.manual_sentiment, relevant: bool(r.manual_relevant), note: r.note },
     effective: { score: effScore, label: effRelevant === 0 ? null : sentimentLabel(effScore), relevant: bool(effRelevant) },
     dupCount,
+    level: levelOf(label, spread, platform),
     runId: r.run_id,
     deletedAt: r.deleted_at,
     item: {
@@ -128,7 +156,7 @@ function toMentionView(r: MentionRow, dupCount = 0): MentionView {
       summary: r.item_summary,
       author: r.author,
       siteName: r.site_name,
-      platform: (isPlatform(r.item_platform) ? r.item_platform : "other") as Platform,
+      platform,
       sourceId: r.source_id,
       sourceName: r.source_name ?? r.source_id,
       publishedAt: r.item_published_at,
@@ -136,6 +164,8 @@ function toMentionView(r: MentionRow, dupCount = 0): MentionView {
       imageUrl: r.image_url,
       metrics: parseJson<Metrics>(r.metrics, {}),
       contentStatus: r.content_status,
+      tags,
+      spread,
     },
   };
 }
@@ -215,6 +245,30 @@ function buildWhere(filter: MentionFilter, scope: ListScope): { where: string; p
     clauses.push("m.ai_status = ?");
     params.push(filter.aiStatus);
   }
+  if (filter.region) {
+    if (filter.region === "全域") clauses.push("i.region = '全域'");
+    else {
+      clauses.push("(i.region = ? OR EXISTS (SELECT 1 FROM json_each(i.regions) WHERE value = ?))");
+      params.push(filter.region, filter.region);
+    }
+  }
+  if (filter.media) {
+    if (filter.media === "*") clauses.push("i.media IS NOT NULL");
+    else {
+      clauses.push("i.media = ?");
+      params.push(filter.media);
+    }
+  }
+  if (filter.level) {
+    const l = levelSql(filter.level);
+    clauses.push(l.sql);
+    params.push(...l.params);
+  }
+  if (filter.heavy) {
+    const h = heavySql();
+    clauses.push(h.sql);
+    params.push(...h.params);
+  }
   if (filter.q?.trim()) {
     const like = `%${escapeLike(filter.q.trim())}%`;
     clauses.push("(i.title LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' OR m.ai_summary LIKE ? ESCAPE '\\' OR i.site_name LIKE ? ESCAPE '\\' OR i.author LIKE ? ESCAPE '\\')");
@@ -264,20 +318,21 @@ function dupCounts(rows: MentionRow[]): Map<string, number> {
 }
 
 export function listMentions(filter: MentionFilter, scope: ListScope, page = 1, pageSize = 30): Paged<MentionView> {
-  const size = Math.min(Math.max(Math.round(pageSize) || 30, 1), 200);
+  const size = Math.min(Math.max(Math.round(pageSize) || 30, 1), 1000);
   const p = Math.max(Math.round(page) || 1, 1);
   const { where, params } = buildWhere(filter, scope);
   // 计数只在条件用到内容表的字段（搜索）时才关联内容表
   const total = get<{ n: number }>(`SELECT COUNT(*) AS n FROM mentions m ${usesItems(where) ? "JOIN items i ON i.id = m.item_id" : ""} ${where}`, ...params)?.n ?? 0;
   const rows = all<MentionRow>(`${SELECT_MENTION} ${where} ${orderBy(filter, scope)} LIMIT ? OFFSET ?`, ...params, size, (p - 1) * size);
   const dups = dupCounts(rows);
-  return { items: rows.map((r) => toMentionView(r, r.title_fp ? dups.get(`${r.project_id}|${r.title_fp}`) ?? 0 : 0)), total, page: p, pageSize: size };
+  const reprints = reprintCounts(rows.map((r) => r.title_fp));
+  return { items: rows.map((r) => toMentionView(r, r.title_fp ? dups.get(`${r.project_id}|${r.title_fp}`) ?? 0 : 0, reprints)), total, page: p, pageSize: size };
 }
 
 export function getMention(id: number): MentionView | null {
   const r = get<MentionRow>(`${SELECT_MENTION} WHERE m.id = ?`, id);
   if (!r) return null;
-  return toMentionView(r, r.title_fp ? dupCounts([r]).get(`${r.project_id}|${r.title_fp}`) ?? 0 : 0);
+  return toMentionView(r, r.title_fp ? dupCounts([r]).get(`${r.project_id}|${r.title_fp}`) ?? 0 : 0, reprintCounts([r.title_fp]));
 }
 
 export function getMentionDetail(id: number): MentionDetail | null {
@@ -301,7 +356,8 @@ function highlightTerms(view: MentionView): { term: CompiledTerm; kind: HitKind 
   const p = getProject(view.projectId);
   const out = new Map<string, { term: CompiledTerm; kind: HitKind }>();
   const add = (raw: string, kind: HitKind, splitSpaces = false) => {
-    for (const part of raw.split(splitSpaces ? /\s*[+＋]\s*|\s+/ : /\s*[+＋]\s*/)) {
+    const parts = isExpression(raw) ? entryHighlightWords(raw) : raw.split(splitSpaces ? /\s*[+＋]\s*|\s+/ : /\s*[+＋]\s*/);
+    for (const part of parts) {
       const t = compileTerm(part);
       if (t && !out.has(t.norm)) out.set(t.norm, { term: t, kind });
     }
@@ -429,7 +485,7 @@ export function overview(): OverviewResponse {
     dayAgo,
     dayAgo,
   );
-  const ai = getAiSettings();
+  const ai = sceneStatus("sentiment");
   const failingSources = listSources()
     .filter((s) => s.enabled)
     .map((s) => ({ s, a: sourceAvailability(s) }))
@@ -447,10 +503,14 @@ export function overview(): OverviewResponse {
     projects,
     latestNegative: listMentions({ label: "negative", days: 7 }, { fold: true }, 1, 8).items,
     health: {
-      aiReady: aiReady(ai),
-      aiModel: ai.model || null,
+      aiReady: aiReady("sentiment"),
+      aiModel: ai.primary?.name ?? null,
+      aiDegraded: ai.degraded,
       failingSources,
-      collector: { lastSeenAt: collectorLastSeen() },
+      collector: (() => {
+        const list = listCollectors(getAlertRules().collector.minutes);
+        return { lastSeenAt: collectorLastSeen(), online: list.filter((c) => c.online).length, total: list.length };
+      })(),
       scheduler: isSchedulerOn(),
       weibo: (() => {
         const w = cookieStatus().weibo;
@@ -624,11 +684,22 @@ type ItemListRow = {
   content_status: string;
   run_id: number | null;
   project_list: string | null;
+  title_fp: string;
+  region: string | null;
+  regions: string;
+  media: string | null;
+  media_level: string | null;
+  genre: string | null;
+  section: string | null;
+  risk_tags: string;
+  heavy_manual: number | null;
+  tags_manual: string;
+  metrics_at: string | null;
 };
 
 const ALIVE_MENTION = "SELECT 1 FROM mentions mm WHERE mm.item_id = i.id AND mm.deleted_at IS NULL";
 
-function toItemView(r: ItemListRow): ItemView {
+function toItemView(r: ItemListRow, reprints: Map<string, number> = new Map()): ItemView {
   const projects = parseJson<{ id: number | null; name: string | null }[]>(r.project_list, []).filter(
     (p): p is { id: number; name: string } => typeof p.id === "number" && typeof p.name === "string",
   );
@@ -647,6 +718,7 @@ function toItemView(r: ItemListRow): ItemView {
     imageUrl: r.image_url,
     metrics: parseJson<Metrics>(r.metrics, {}),
     contentStatus: r.content_status,
+    ...tagFields(r, reprints, r.title),
     runId: r.run_id,
     projects,
   };
@@ -654,7 +726,7 @@ function toItemView(r: ItemListRow): ItemView {
 
 const SELECT_ITEM = `
   SELECT i.id, i.url, i.title, i.summary, i.author, i.site_name, i.platform, i.source_id, i.published_at, i.first_seen_at, i.image_url,
-         i.metrics, i.content_status, i.run_id, s.name AS source_name,
+         i.metrics, i.content_status, i.run_id, i.title_fp, ${TAG_COLUMNS_SQL}, s.name AS source_name,
          (SELECT json_group_array(json_object('id', p.id, 'name', p.name)) FROM mentions mm JOIN projects p ON p.id = mm.project_id
            WHERE mm.item_id = i.id AND mm.deleted_at IS NULL) AS project_list
     FROM items i LEFT JOIN sources s ON s.id = i.source_id`;
@@ -698,7 +770,8 @@ export function listItems(filter: ItemFilter, page = 1, pageSize = 30): Paged<It
   const p = Math.max(Math.round(page) || 1, 1);
   const total = get<{ n: number }>(`SELECT COUNT(*) AS n FROM items i ${where}`, ...params)?.n ?? 0;
   const rows = all<ItemListRow>(`${SELECT_ITEM} ${where} ORDER BY i.first_seen_at DESC, i.id DESC LIMIT ? OFFSET ?`, ...params, size, (p - 1) * size);
-  return { items: rows.map(toItemView), total, page: p, pageSize: size };
+  const reprints = reprintCounts(rows.map((r) => r.title_fp));
+  return { items: rows.map((r) => toItemView(r, reprints)), total, page: p, pageSize: size };
 }
 
 export function getItemDetail(id: number): (ItemView & { content: string; mentions: MentionView[] }) | null {
@@ -706,5 +779,5 @@ export function getItemDetail(id: number): (ItemView & { content: string; mentio
   if (!r) return null;
   const content = get<{ content: string }>("SELECT content FROM item_bodies WHERE item_id = ?", id)?.content ?? "";
   const mentions = all<MentionRow>(`${SELECT_MENTION} WHERE m.item_id = ? AND m.deleted_at IS NULL ORDER BY m.id`, id).map((row) => toMentionView(row));
-  return { ...toItemView(r), content, mentions };
+  return { ...toItemView(r, reprintCounts([r.title_fp])), content, mentions };
 }

@@ -7,7 +7,8 @@ import { config } from "../src/server/config.ts";
 import { createApp } from "../src/server/app.ts";
 import { alertMessage, detectProblems, evaluateAlerts, openAlerts, toAlertView } from "../src/server/alerts/engine.ts";
 import { createChannel, setPushFetchForTest, updateChannel, validateChannelInput } from "../src/server/brief/push.ts";
-import { collectorStatus, recordCollectorHeartbeat, recordSourceResult } from "../src/server/collect/sources.ts";
+import { recordSourceResult } from "../src/server/collect/sources.ts";
+import { listCollectors, recordCollectorHeartbeat, touchCollector } from "../src/server/collect/collectors.ts";
 import { getAlertRules, saveWeiboCheck, setCookie, updateAlertRules, updateBriefSchedule } from "../src/server/settings.ts";
 import { overview } from "../src/server/queries.ts";
 import type { AlertView, WeiboCheck } from "../src/shared/types.ts";
@@ -74,14 +75,18 @@ test("检测：信息源连续失败达到次数；停用的不算；微博 Cook
 test("检测：本机采集器离线（有心跳 30 分钟、旧版没心跳 12 小时）与平台登录失效", () => {
   const now = Date.now();
   assert.deepEqual(kinds(), [], "从没连过采集器的不检查");
-  setSetting("collector_last_seen", new Date(now - 6 * H).toISOString());
+  // 旧版脚本（没有本机编号）只在取任务时联系
+  touchCollector({}, new Date(now - 6 * H).toISOString());
   assert.deepEqual(kinds(), [], "旧版采集器 5 小时取一次任务，6 小时不算离线");
-  setSetting("collector_last_seen", new Date(now - 13 * H).toISOString());
+  run("UPDATE collectors SET last_seen_at = ?", new Date(now - 13 * H).toISOString());
   assert.deepEqual(kinds(), ["collector_offline:critical"]);
-  assert.match(detectProblems(getAlertRules())[0]!.detail, /旧版采集器没有心跳/);
+  const legacyOffline = detectProblems(getAlertRules())[0]!;
+  assert.match(legacyOffline.detail, /旧版采集器没有心跳/);
+  assert.deepEqual([legacyOffline.target, legacyOffline.title], ["", "本机采集器已离线"], "旧版沿用老的 target 和标题，升级前开着的预警接得上");
 
   recordCollectorHeartbeat({ intervalMinutes: 10, sites: { douyin: { ok: false, error: "登录已失效" }, xhs: { ok: true } } });
-  assert.equal(collectorStatus().lastSeenAt, collectorStatus().heartbeatAt, "心跳也算连接");
+  const legacy = listCollectors()[0]!;
+  assert.equal(legacy.lastSeenAt, legacy.heartbeatAt, "心跳也算连接");
   const p = detectProblems(getAlertRules());
   assert.deepEqual(p.map((x) => [x.kind, x.target, x.title]), [["collector_site", "douyin", "本机采集器：抖音登录已失效"]]);
   assert.deepEqual(kinds(new Date(now + 25 * 60_000)), ["collector_site:warning"], "25 分钟没心跳还不算离线");
@@ -212,7 +217,7 @@ test("接口：采集器心跳（要推送权限）、预警列表、改规则�
   assert.equal((await call("POST", "/open/v1/collector/heartbeat", {}, { authorization: `Bearer ${reader}` })).status, 403);
   const hb = await call("POST", "/open/v1/collector/heartbeat", { intervalMinutes: 10, sites: { douyin: { ok: false, error: "登录已失效" } } }, { authorization: `Bearer ${pusher}` });
   assert.equal(hb.status, 200);
-  assert.equal(collectorStatus().sites.douyin?.error, "登录已失效");
+  assert.equal(listCollectors()[0]!.siteStatus.douyin?.error, "登录已失效");
 
   assert.equal((await call("POST", "/api/alerts/test")).status, 400, "没有接收预警的渠道");
   wecom(true);

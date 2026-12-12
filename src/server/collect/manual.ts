@@ -14,6 +14,7 @@ import { platformOfUrl } from "./search/deepseek.ts";
 import { matchRule } from "./matcher.ts";
 import { getProject, ruleFor } from "./projects.ts";
 import { kickWorkers } from "./runner.ts";
+import { tagItems } from "../tibet/enrich.ts";
 import { getSource } from "./sources.ts";
 import { createMention, insertItemWithoutUrl, saveItemContent, upsertItem, type ItemWithContent } from "./store.ts";
 
@@ -162,6 +163,9 @@ export function createManualMention(raw: Record<string, unknown>): ManualResult 
     if (!id) throw new Error("补录失败，请重试");
     return { mentionId: id, created: true, restored: false };
   });
+  // 标注地市、发布媒体、体裁
+  const itemId = get<{ item_id: number }>("SELECT item_id FROM mentions WHERE id = ?", result.mentionId)?.item_id;
+  if (itemId) tagItems([itemId]);
   // 唤醒 AI 研判队列，几秒到一分钟内出分
   kickWorkers();
   return result;

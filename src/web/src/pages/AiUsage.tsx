@@ -3,7 +3,7 @@
  * Token 数来自每次调用接口返回的 usage；费用按下面的单价估算，实际以服务商账单为准。
  */
 import { useState } from "react";
-import { Pencil, RotateCcw, TriangleAlert } from "lucide-react";
+import { Pencil, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
 import type { AiUsageBucket, AiUsageStats, ModelPrice } from "../../../shared/types.ts";
 import { AI_PURPOSE_TEXT, BUILTIN_MODEL_PRICES, TOOL_PURPOSES } from "../../../shared/types.ts";
 import { api } from "../lib/api.ts";
@@ -37,7 +37,8 @@ function usageText(b: AiUsageBucket, tool: boolean): string {
   return `输入 ${fmtNum(b.prompt)}${b.cacheHit ? `（命中 ${pct(b.cacheHit, b.prompt)}）` : ""} · 输出 ${fmtNum(b.completion)}`;
 }
 
-export function AiUsagePanel({ currentModel }: { currentModel: string }) {
+/** models：各场景在用的模型（小写模型名 → 「研判主模型」「报告备用」这样的标签），没用量时也列出来方便先填单价 */
+export function AiUsagePanel({ models }: { models: { model: string; tag: string }[] }) {
   const [days, setDays] = useState(7);
   const { data, error, reload, loading } = useApi<AiUsageStats>(`/api/ai/usage?days=${days}`, { refreshMs: 60_000 });
 
@@ -67,7 +68,7 @@ export function AiUsagePanel({ currentModel }: { currentModel: string }) {
       ) : (
         <div className={cx("space-y-6", loading && "opacity-70 transition-opacity")}>
           <Summary data={data} />
-          <PriceTable data={data} currentModel={currentModel} onSaved={() => void reload()} />
+          <PriceTable data={data} inUse={models} onSaved={() => void reload()} />
           <p className="text-[12px] leading-relaxed text-ink-3">
             Token 数取自每次调用接口返回的用量；费用按上表单价估算，实际以服务商账单为准。DeepSeek 默认单价取自
             <a href="https://api-docs.deepseek.com/zh-cn/quick_start/pricing" target="_blank" rel="noreferrer noopener" className="mx-0.5 text-ink-2 underline-offset-2 hover:underline">
@@ -184,7 +185,7 @@ function Summary({ data }: { data: AiUsageStats }) {
 
 type PriceForm = { cacheHit: string; cacheMiss: string; output: string; peakMultiplier: string };
 
-function PriceTable({ data, currentModel, onSaved }: { data: AiUsageStats; currentModel: string; onSaved: () => void }) {
+function PriceTable({ data, inUse, onSaved }: { data: AiUsageStats; inUse: { model: string; tag: string }[]; onSaved: () => void }) {
   const toast = useToast();
   const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState<PriceForm>({ cacheHit: "", cacheMiss: "", output: "", peakMultiplier: "1" });
@@ -192,7 +193,8 @@ function PriceTable({ data, currentModel, onSaved }: { data: AiUsageStats; curre
   const [saving, setSaving] = useState(false);
   const pricing = data.pricing;
   const used = new Map(data.byModel.map((m) => [m.model.toLowerCase(), m]));
-  const models = [...new Set([...data.byModel.map((m) => m.model), ...(currentModel ? [currentModel] : [])].map((m) => m.toLowerCase()))];
+  const tagOf = new Map(inUse.map((m) => [m.model.toLowerCase(), m.tag]));
+  const models = [...new Set([...data.byModel.map((m) => m.model), ...inUse.map((m) => m.model)].map((m) => m.toLowerCase()))];
   const toolBuckets = Object.fromEntries(data.byPurpose.filter((p) => TOOL_PURPOSES.includes(p.purpose)).map((p) => [p.purpose, p]));
 
   const save = async (patch: Record<string, unknown>, done: string) => {
@@ -201,6 +203,20 @@ function PriceTable({ data, currentModel, onSaved }: { data: AiUsageStats; curre
       await api.put("/api/settings/ai-pricing", patch);
       toast(done);
       setEditing(null);
+      onSaved();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const removeModel = async (model: string) => {
+    if (!confirm(`删除「${model}」的历史用量记录与自定义单价？（不影响已保存的模型配置）`)) return;
+    setSaving(true);
+    try {
+      await api.del(`/api/ai/usage/model?model=${encodeURIComponent(model)}`);
+      toast(`已删除「${model}」的用量记录`);
+      if (editing === model) setEditing(null);
       onSaved();
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err), "error");
@@ -242,7 +258,7 @@ function PriceTable({ data, currentModel, onSaved }: { data: AiUsageStats; curre
                 <tr key={model} className="align-top">
                   <td className="py-2 pr-3">
                     <span className="font-mono text-[13px]">{model}</span>
-                    {model === currentModel.toLowerCase() && <span className="ml-2 rounded bg-sign-wash px-1.5 py-0.5 text-[12px] whitespace-nowrap">当前使用</span>}
+                    {tagOf.get(model) && <span className="ml-2 rounded bg-sign-wash px-1.5 py-0.5 text-[12px] whitespace-nowrap">{tagOf.get(model)}</span>}
                     {u && <div className="text-[12px] text-ink-3">{usageText(u, false)}</div>}
                   </td>
                   <td className="px-3 py-2 text-[13px]">
@@ -287,6 +303,11 @@ function PriceTable({ data, currentModel, onSaved }: { data: AiUsageStats; curre
                         {custom && BUILTIN_MODEL_PRICES[model] && (
                           <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" aria-hidden />} onClick={() => void save({ models: { [model]: null } }, `「${model}」已恢复官网参考价`)}>
                             恢复默认
+                          </Button>
+                        )}
+                        {!tagOf.has(model) && (
+                          <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5 text-high" aria-hidden />} onClick={() => void removeModel(model)}>
+                            删除
                           </Button>
                         )}
                       </>

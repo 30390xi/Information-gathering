@@ -155,8 +155,8 @@ export function ProjectsManage() {
                       <td className={cx(TD, "max-w-[16em] text-[13px]")}>
                         <div className="flex flex-wrap gap-1">
                           {p.keywords.slice(0, 4).map((k) => (
-                            <span key={k} className="rounded bg-sign-wash px-1.5 py-0.5">
-                              {k}
+                            <span key={k} className="rounded bg-sign-wash px-1.5 py-0.5" title={k.length > 20 ? k.slice(0, 200) : undefined}>
+                              {k.length > 20 ? `${k.slice(0, 20)}…` : k}
                             </span>
                           ))}
                           {p.keywords.length > 4 && <span className="text-ink-3">等 {p.keywords.length} 个</span>}

@@ -60,6 +60,10 @@ test("解析首页：新版 $CONFIG.user、老版 $CONFIG['nick']、登录页；
   assert.deepEqual(parseWeiboHome(HOME_LOGGED_IN), { uid: "7654321", nickname: "景区舆情小号", loginPage: false });
   assert.deepEqual(parseWeiboHome(`<script>var $CONFIG = {}; $CONFIG['islogin'] = '1'; $CONFIG['uid'] = '1234567'; $CONFIG['nick'] = '老版小号';</script>`), { uid: "1234567", nickname: "老版小号", loginPage: false });
   assert.equal(parseWeiboHome(`<script>$CONFIG = {"serverTime":1,"isNormal":false,"loginHeader":{"poster":"x"}};</script>`).loginPage, true);
+  assert.deepEqual(
+    parseWeiboHome(`<script>$CONFIG = {"serverTime":1,"user":{"id":4063295645,"idstr":"4063295645","screen_name":"用户4063295645"},"loginHeader":{"poster":"x"}};</script>`),
+    { uid: "4063295645", nickname: "用户4063295645", loginPage: false },
+  );
   // JSON 不合法时在 $CONFIG 这一段里按字段找（转义的中文也能还原）
   assert.deepEqual(parseWeiboHome(`<script>$CONFIG = {"user":{"idstr":"42","screen_name":"\\u5c0f\\u53f7"}, bad: 1};</script>`), { uid: "42", nickname: "小号", loginPage: false });
   assert.deepEqual(parseWeiboHome("<html>没有配置</html>"), { uid: null, nickname: null, loginPage: false });

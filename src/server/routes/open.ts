@@ -11,11 +11,14 @@
  * POST /open/v1/briefs 按需生成（wait=true 时等生成完再返回）。限定了项目的密钥只能看到、生成这些项目的简报。
  */
 import type { Context, Hono } from "hono";
-import { apiLimiter, authenticateApiKey, principalCanSee, type ApiPrincipal, type ApiScope } from "../auth.ts";
+import { apiLimiter, authenticateApiKey, clientIp, principalCanSee, type ApiPrincipal, type ApiScope } from "../auth.ts";
 import { getProject, listProjects, toProjectViews } from "../collect/projects.ts";
 import { collectorTasks, ingestItems } from "../collect/runner.ts";
 import { cleanComments, unseenUrls } from "../collect/store.ts";
-import { collectorStatus, markCollectorSeen, recordCollectorHeartbeat } from "../collect/sources.ts";
+import { listCollectorBackfills, reportCollectorBackfill } from "../collect/official.ts";
+import { getSource, isCollectorSource } from "../collect/sources.ts";
+import { cleanCollectorSites, recordCollectorHeartbeat, touchCollector, type CollectorContact } from "../collect/collectors.ts";
+import { VERSION } from "../version.ts";
 import { getMentionDetail, listMentions, projectStats } from "../queries.ts";
 import { parseFilter } from "./admin.ts";
 import { openApiSpec } from "./openapi.ts";
@@ -81,6 +84,17 @@ export function toOpenMention(m: MentionView, content?: string) {
     manualScore: m.manual.score,
     terms: m.terms,
     metrics: m.item.metrics,
+    /** 统一口径的传播数据：阅读量、点赞、评论、转发、收藏、互动量、转载量（平台没有的为 0） */
+    spread: m.item.spread,
+    region: m.item.tags.region,
+    regions: m.item.tags.regions,
+    media: m.item.tags.media,
+    mediaLevel: m.item.tags.mediaLevel,
+    genre: m.item.tags.genre,
+    section: m.item.tags.section,
+    riskTags: m.item.tags.riskTags,
+    heavy: m.item.tags.heavy,
+    level: m.level,
     dupCount: m.dupCount,
     deleted: Boolean(m.deletedAt),
   };
@@ -291,20 +305,22 @@ export function registerOpenRoutes(app: Hono): void {
         query: typeof b.query === "string" ? b.query.slice(0, 60) : null,
         items,
       });
+      // 本机采集器推送的：记一次「来过」（旧版脚本没有本机编号，记在旧版那条上）
+      const src = getSource(typeof b.source === "string" ? b.source : "");
+      if (src && isCollectorSource(src)) touchCollector(collectorContact(c));
       return c.json({ data: { accepted: items.length, rejected: b.items.length - items.length, inserted: r.inserted, matched: r.matched, blocked: r.blocked } });
     } catch (e) {
       return err(c, 400, "bad_request", e instanceof Error ? e.message : String(e));
     }
   });
 
-  // 本机采集器心跳：新版采集器每 10 分钟一次（采集中也发），带上各平台的登录状态，离线能在半小时内发现
+  // 本机采集器心跳：新版采集器每 10 分钟一次（采集中也发），带上本机编号、负责的平台、各平台的登录状态，离线能在半小时内发现
   app.post("/open/v1/collector/heartbeat", async (c) => {
     const denied = requireScope(c, "ingest");
     if (denied) return denied;
     const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-    recordCollectorHeartbeat(b ?? {});
-    const s = collectorStatus();
-    return c.json({ data: { ok: true, serverTime: new Date().toISOString(), heartbeatAt: s.heartbeatAt } });
+    const v = recordCollectorHeartbeat(b && typeof b === "object" ? b : {}, { ip: clientIp(c), keyId: principal(c).id, headerId: c.req.header("x-collector-id") });
+    return c.json({ data: { ok: true, serverTime: new Date().toISOString(), heartbeatAt: v.heartbeatAt, collectorId: v.id } });
   });
 
   /** 本机采集器：这些链接里哪些还没入库（只给新内容打开详情页抓评论，省时间也少触发验证） */
@@ -316,11 +332,84 @@ export function registerOpenRoutes(app: Hono): void {
     return c.json({ data: { unseen: unseenUrls(urls) } });
   });
 
+  /** 采集任务。?sites=douyin,xhs 只要这几个平台的（几台电脑分工时，每台只取自己负责的）；旧版脚本不带参数，返回全部 */
   app.get("/open/v1/collector/tasks", (c) => {
     const denied = requireScope(c, "ingest");
     if (denied) return denied;
     const p = principal(c);
-    markCollectorSeen();
-    return c.json({ data: collectorTasks().filter((t) => principalCanSee(p, t.projectId)) });
+    touchCollector(collectorContact(c));
+    const sites = cleanCollectorSites(c.req.query("sites"));
+    return c.json({ data: collectorTasks().filter((t) => principalCanSee(p, t.projectId) && (!sites || (sites as string[]).includes(t.site))) });
   });
+
+  /**
+   * 采集器「测试连接」：地址对不对、密钥能不能用（要「推送」权限），顺便登记这台采集器。
+   * sites：各平台要采的搜索词 / 景点页个数（这个密钥能看到的项目）。
+   */
+  app.get("/open/v1/collector/hello", (c) => {
+    const denied = requireScope(c, "ingest");
+    if (denied) return denied;
+    const p = principal(c);
+    touchCollector(collectorContact(c));
+    const tasks = collectorTasks().filter((t) => principalCanSee(p, t.projectId));
+    const sites: Record<string, number> = {};
+    for (const t of tasks) sites[t.site] = (sites[t.site] ?? 0) + (t.pages?.length ? t.pages.length : t.queries.length);
+    return c.json({
+      data: {
+        ok: true,
+        name: "舆情系统",
+        version: VERSION,
+        keyName: p.name,
+        projects: new Set(tasks.map((t) => t.projectId)).size,
+        tasks: tasks.length,
+        sites,
+        serverTime: new Date().toISOString(),
+      },
+    });
+  });
+
+  app.get("/open/v1/collector/backfills", (c) => {
+    const denied = requireScope(c, "ingest");
+    if (denied) return denied;
+    touchCollector(collectorContact(c));
+    return c.json({ data: listCollectorBackfills() });
+  });
+
+  app.post("/open/v1/collector/backfills/:id/progress", async (c) => {
+    const denied = requireScope(c, "ingest");
+    if (denied) return denied;
+    touchCollector(collectorContact(c));
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id) || id <= 0) return err(c, 400, "bad_request", "无效的补采任务编号");
+    const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!b) return err(c, 400, "bad_request", "请求体格式不对");
+    const rawItems = Array.isArray(b.items) ? b.items : [];
+    if (rawItems.length > 500) return err(c, 400, "bad_request", "单次最多提交 500 条");
+    const items = rawItems.map(toRawItem).filter((x): x is RawItem => Boolean(x));
+    try {
+      const r = reportCollectorBackfill(id, {
+        items,
+        cursor: typeof b.cursor === "string" ? b.cursor.slice(0, 80) : null,
+        accountName: typeof b.accountName === "string" ? b.accountName.slice(0, 60) : null,
+        advance: b.advance !== false,
+        finished: b.finished === true,
+        failed: b.failed === true,
+        error: typeof b.error === "string" ? b.error.slice(0, 300) : null,
+      });
+      return c.json({ data: r });
+    } catch (e) {
+      return err(c, 400, "bad_request", e instanceof Error ? e.message : String(e));
+    }
+  });
+}
+
+/** 采集器随请求带的本机信息：?collector=&name=&sites=（取任务、测试连接），X-Collector-Id 请求头（所有请求） */
+function collectorContact(c: Context): CollectorContact {
+  return {
+    id: c.req.query("collector") ?? c.req.header("x-collector-id"),
+    name: c.req.query("name"),
+    sites: c.req.query("sites"),
+    ip: clientIp(c),
+    keyId: principal(c).id,
+  };
 }

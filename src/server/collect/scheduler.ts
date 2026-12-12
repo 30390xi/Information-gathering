@@ -10,6 +10,9 @@ import { evaluateAlerts } from "../alerts/engine.ts";
 import { drainContentQueue } from "./content.ts";
 import { rematchItem, runFeed, runProject, setRunnerHooks } from "./runner.ts";
 import { runningFeeds, runningProjects, setSchedulerOn } from "./state.ts";
+import { kickBackfills } from "./official.ts";
+import { kickTagging, startTagWorker, stopTagWorker } from "../tibet/enrich.ts";
+import { recoverReports, reportTick } from "../report/service.ts";
 
 const MAX_PARALLEL_PROJECTS = 3;
 const MAX_PARALLEL_FEEDS = 3;
@@ -42,7 +45,7 @@ export function tick(now = new Date()): void {
     if (!runningProjects.has(p.id)) void runProject(p.id, "schedule");
   }
   const dueFeeds = all<{ id: string }>(
-    `SELECT id FROM sources WHERE enabled = 1 AND type IN ('rss', 'html', 'json')
+    `SELECT id FROM sources WHERE enabled = 1 AND type IN ('rss', 'html', 'json', 'paper', 'weibo_user')
         AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY next_run_at LIMIT 10`,
     iso,
   );
@@ -55,6 +58,11 @@ export function tick(now = new Date()): void {
     briefTick(now);
   } catch (err) {
     console.error("[brief] 定时简报出错:", err instanceof Error ? err.message : err);
+  }
+  try {
+    reportTick(now);
+  } catch (err) {
+    console.error("[report] 定时报告出错:", err instanceof Error ? err.message : err);
   }
   // 实时预警：Cookie 失效、信息源连续失败、采集器离线
   void evaluateAlerts(now);
@@ -83,6 +91,10 @@ export function recoverState(): void {
   run("UPDATE runs SET status = 'failed', finished_at = ?, error = COALESCE(error, '进程重启中断') WHERE status = 'running'", nowIso());
   run("UPDATE projects SET next_run_at = ? WHERE enabled = 1 AND next_run_at IS NULL", nowIso());
   recoverBriefs();
+  recoverReports();
+  // 没跑完的补采任务接着跑；升级后已有内容的地市、媒体等标注在后台补上
+  kickBackfills();
+  kickTagging();
 }
 
 export function startScheduler(): void {
@@ -95,6 +107,7 @@ export function startScheduler(): void {
     },
   });
   startAiWorker();
+  startTagWorker();
   timer = setInterval(() => tick(), 30_000);
   timer.unref?.();
   setTimeout(() => tick(), 3_000).unref?.();
@@ -109,6 +122,7 @@ export function stopScheduler(): void {
   timer = null;
   cleanupTimer = null;
   stopAiWorker();
+  stopTagWorker();
   setSchedulerOn(false);
 }
 

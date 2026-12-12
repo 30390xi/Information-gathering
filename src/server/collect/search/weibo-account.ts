@@ -48,10 +48,13 @@ export function parseWeiboHome(html: string): { uid: string | null; nickname: st
   }
   if (cfg) {
     const user = (cfg.user && typeof cfg.user === "object" ? cfg.user : {}) as Record<string, unknown>;
+    const uid = str(user.idstr) ?? str(user.id) ?? str(cfg.uid);
+    const nickname = str(user.screen_name) ?? str(cfg.nick) ?? str(cfg.screen_name);
     return {
-      uid: str(user.idstr) ?? str(user.id) ?? str(cfg.uid),
-      nickname: str(user.screen_name) ?? str(cfg.nick) ?? str(cfg.screen_name),
-      loginPage: "loginHeader" in cfg,
+      uid,
+      nickname,
+      // 新版已登录首页的 $CONFIG 也会携带弹窗备用的 loginHeader 配置，有 user 时属于已登录
+      loginPage: !uid && !nickname && "loginHeader" in cfg,
     };
   }
   // JSON 没解析出来：在 $CONFIG 这一段里按字段找
@@ -64,7 +67,8 @@ export function parseWeiboHome(html: string): { uid: string | null; nickname: st
       nickname = nick;
     }
   }
-  return { uid: /"idstr"\s*:\s*"(\d+)"/.exec(block)?.[1] ?? null, nickname, loginPage: block.includes('"loginHeader"') };
+  const uid = /"idstr"\s*:\s*"(\d+)"/.exec(block)?.[1] ?? null;
+  return { uid, nickname, loginPage: !uid && !nickname && block.includes('"loginHeader"') };
 }
 
 async function lookupNickname(http: HttpClient, cookie: string, uid: string | null): Promise<{ uid: string | null; nickname: string | null }> {

@@ -52,6 +52,14 @@ export const config = {
   allowPrivateUrls: bool("ALLOW_PRIVATE_URLS", true),
   enableScheduler: bool("ENABLE_SCHEDULER", true),
 
+  /**
+   * 本机采集器安装包：缓存目录（Node.js 运行环境、打好的安装包；默认在数据库旁边的 collector 目录），
+   * 下载 Node.js 的镜像站（默认 npmmirror，失败再试 nodejs.org）和版本（默认 22 版的最新版）。
+   */
+  collectorCacheDir: str("COLLECTOR_CACHE_DIR"),
+  collectorNodeMirror: str("COLLECTOR_NODE_MIRROR"),
+  collectorNodeVersion: str("COLLECTOR_NODE_VERSION"),
+
   /** 首次启动时写入 AI 设置的默认值（之后以网页里的设置为准） */
   aiBaseUrl: str("AI_BASE_URL"),
   aiApiKey: str("AI_API_KEY"),

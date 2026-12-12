@@ -53,6 +53,10 @@ function toRawItem(s: Status): RawItem | null {
   if (likes !== undefined) metrics.likes = likes;
   if (shares !== undefined) metrics.shares = shares;
   if (comments !== undefined) metrics.comments = comments;
+  // 阅读 / 播放：视频博文的播放量（media_info.online_users_number），部分接口带 reads_count
+  const media = (pageInfo.media_info ?? {}) as Record<string, unknown>;
+  const views = num(s.reads_count) ?? num(media.online_users_number) ?? parsePlays(pageInfo.play_count ?? media.play_count);
+  if (views !== undefined) metrics.views = views;
   return {
     url,
     title: weiboTitle(text),
@@ -65,6 +69,16 @@ function toRawItem(s: Status): RawItem | null {
     metrics,
     raw: { mid, mblogid, region: typeof s.region_name === "string" ? s.region_name : null, verified: user.verified ?? null },
   };
+}
+
+/** 「12万次播放」「3.4万」「1234」→ 数字 */
+function parsePlays(v: unknown): number | undefined {
+  if (typeof v === "number") return num(v);
+  if (typeof v !== "string") return undefined;
+  const m = /([\d.]+)\s*(万|亿)?/.exec(v);
+  if (!m) return undefined;
+  const n = Number(m[1]) * (m[2] === "亿" ? 1e8 : m[2] === "万" ? 1e4 : 1);
+  return Number.isFinite(n) ? Math.round(n) : undefined;
 }
 
 /** 正文指纹：去掉表情/话题符号与空白后的前 40 字 */

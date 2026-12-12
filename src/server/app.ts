@@ -3,15 +3,17 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { bodyLimit } from "hono/body-limit";
 import { compress } from "hono/compress";
 import { secureHeaders } from "hono/secure-headers";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getDb } from "./db.ts";
 import { registerAdminRoutes } from "./routes/admin.ts";
+import { registerCollectorRoutes } from "./routes/collector.ts";
 import { registerOpenRoutes } from "./routes/open.ts";
+import { registerTibetRoutes } from "./routes/tibet.ts";
+import { VERSION } from "./version.ts";
 
-const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
-export const VERSION = pkg.version;
+export { VERSION };
 
 export function createApp(opts: { serveWeb?: boolean } = {}): Hono {
   const app = new Hono();
@@ -29,7 +31,10 @@ export function createApp(opts: { serveWeb?: boolean } = {}): Hono {
       },
     }),
   );
-  app.use("/api/*", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => c.json({ error: "请求体太大" }, 413) }));
+  // 上传文件（关键词库、导入数据）放宽到 30 MB，其它接口 2 MB
+  const uploadLimit = bodyLimit({ maxSize: 30 * 1024 * 1024, onError: (c) => c.json({ error: "文件太大（最大 30 MB）" }, 413) });
+  const apiLimit = bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => c.json({ error: "请求体太大" }, 413) });
+  app.use("/api/*", (c, next) => (c.req.path.startsWith("/api/upload/") ? uploadLimit(c, next) : apiLimit(c, next)));
   app.use("/open/*", bodyLimit({ maxSize: 5 * 1024 * 1024, onError: (c) => c.json({ error: { code: "too_large", message: "请求体太大" } }, 413) }));
   app.use("*", compress());
 
@@ -39,6 +44,8 @@ export function createApp(opts: { serveWeb?: boolean } = {}): Hono {
   });
 
   registerAdminRoutes(app);
+  registerCollectorRoutes(app);
+  registerTibetRoutes(app);
   registerOpenRoutes(app);
   app.all("/api/*", (c) => c.json({ error: "接口不存在" }, 404));
   app.all("/open/*", (c) => c.json({ error: { code: "not_found", message: "接口不存在" } }, 404));

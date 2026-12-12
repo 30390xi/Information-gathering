@@ -7,6 +7,7 @@ import { useApi } from "../lib/hooks.ts";
 import { fmtTime } from "../lib/format.ts";
 import { navigate } from "../lib/router.ts";
 import { Button, Dialog, ErrorNote, Field, Panel, Segmented, Spinner, TagInput, Toggle, cx, useToast } from "../ui.tsx";
+import { WeiboAccountsTable } from "./WeiboAccounts.tsx";
 
 type Kind = "sites" | "api" | "rss" | "html" | "json";
 
@@ -140,7 +141,76 @@ const TEMPLATES: { title: string; text: string; draft: () => Draft }[] = [
     text: "盯本地媒体号、文旅大 V、本地生活号：自己部署 WeWe RSS 并关注这些公众号，把它的订阅地址填进来，定时拉最新发文，系统自己抓正文、按关键词匹配。",
     draft: () => ({ name: "重点公众号", type: "rss", platform: "wechat", scope: "public", enabled: true, fetchContent: true, intervalHours: 2, config: { url: "http://WeWe-RSS的地址:4000/feeds/all.atom" } }),
   },
+  {
+    title: "数字报（报纸电子版）",
+    text: "按日期逐版读取报纸电子版（人民日报、经济日报等同一套电子版系统），只保留写到西藏的稿件；原文链接就是报社官网的版面稿件，可核验，可在「数据导出与补齐」里补采历史。",
+    draft: () => ({ name: "人民日报（数字报）", type: "paper", platform: "paper", scope: "public", enabled: true, fetchContent: false, intervalHours: 6, config: { baseUrl: "http://paper.people.com.cn/rmrb/pc/", paperName: "人民日报", tibetOnly: true } }),
+  },
+  {
+    title: "官方媒体微博账号",
+    text: "读取官方媒体、政务微博账号含关键词的发文（带转发、评论、点赞、视频播放量），可按时间段补采历史。需要微博 Cookie 和账号 uid。",
+    draft: () => ({ name: "官方媒体微博账号", type: "weibo_user", platform: "weibo", scope: "public", enabled: true, fetchContent: false, intervalHours: 6, config: { fromMedia: true, accounts: [], keywords: ["西藏"], days: 3 } }),
+  },
 ];
+
+function OfficialSourcePanel({ draft, setCfg, setInterval: setHours }: { draft: Draft; setCfg: (p: Record<string, unknown>) => void; setInterval: (h: number) => void }) {
+  const cfg = draft.config;
+  const interval = (
+    <Field label="多久读一次（小时）" hint={draft.type === "paper" ? "每次读今天和昨天的报纸（已完整读过的日期不再读）" : "每次读最近几天的发文"}>
+      <input type="number" min={1} max={168} className="field" value={draft.intervalHours} onChange={(e) => setHours(Number(e.target.value))} />
+    </Field>
+  );
+  if (draft.type === "paper") {
+    return (
+      <Panel title="数字报">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="报纸名称" hint="作为来源名称；发布媒体按它识别">
+            <input className="field" value={String(cfg.paperName ?? "")} onChange={(e) => setCfg({ paperName: e.target.value })} placeholder="人民日报" />
+          </Field>
+          <Field label="电子版地址" hint="到 pc/ 为止。人民日报 http://paper.people.com.cn/rmrb/pc/，经济日报 http://paper.ce.cn/pc/">
+            <input className="field" value={String(cfg.baseUrl ?? "")} onChange={(e) => setCfg({ baseUrl: e.target.value })} />
+          </Field>
+          {interval}
+          <label className="flex items-start gap-3 sm:pt-6">
+            <Toggle checked={cfg.tibetOnly !== false} onChange={(v) => setCfg({ tibetOnly: v })} label="只保留写到西藏的稿件" />
+            <span>
+              只保留写到西藏的稿件
+              <span className="mt-0.5 block text-[13px] text-ink-3">一天一两百篇稿件，绝大多数与西藏无关，没必要全部入库。</span>
+            </span>
+          </label>
+        </div>
+        <p className="mt-3 text-[13px] text-ink-3">
+          要补齐历史（例如 1 月 1 日以来）：保存后到 <a href="#/data">数据导出与补齐 → 补采历史</a>。
+        </p>
+      </Panel>
+    );
+  }
+  return (
+    <Panel title="微博账号">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label className="flex items-start gap-3 sm:col-span-2">
+          <Toggle checked={cfg.fromMedia !== false} onChange={(v) => setCfg({ fromMedia: v })} label="读取官方媒体库里的微博账号" />
+          <span>
+            读取官方媒体库里填了 uid 的微博账号
+            <span className="mt-0.5 block text-[13px] text-ink-3">
+              在 <a href="#/tibet">西藏专项设置 → 官方媒体库</a> 点开媒体，在账号表里添加微博账号并填上 uid。
+            </span>
+          </span>
+        </label>
+        <Field label="其它账号" group hint="官方媒体库里没有的账号（政务号、文旅号……）。uid 是账号主页地址 weibo.com/u/ 后面那串数字，也可以直接粘贴主页链接。" className="sm:col-span-2">
+          <WeiboAccountsTable value={cfg.accounts} onChange={(accounts) => setCfg({ accounts })} />
+        </Field>
+        <Field label="只要含这些词的发文" hint="每个词各搜一次；留空 = 账号全部发文">
+          <TagInput label="关键词" value={(cfg.keywords as string[]) ?? []} onChange={(v) => setCfg({ keywords: v })} placeholder="西藏" max={20} />
+        </Field>
+        <Field label="定时运行时往前看几天">
+          <input type="number" min={1} max={30} className="field" value={Number(cfg.days ?? 3)} onChange={(e) => setCfg({ days: Number(e.target.value) })} />
+        </Field>
+        {interval}
+      </div>
+    </Panel>
+  );
+}
 
 type TestResult = { ok: boolean; items: { title: string; url: string; siteName?: string | null; publishedAt?: string | null; summary?: string | null }[]; error: string | null; ms: number };
 
@@ -448,6 +518,7 @@ export function SourceEditor({ id }: { id: string | null }) {
             </Panel>
           )}
 
+          {(draft.type === "paper" || draft.type === "weibo_user") && <OfficialSourcePanel draft={draft} setCfg={setCfg} setInterval={(h) => set("intervalHours", h)} />}
           {draft.type === "weibo" && <BuiltinNote text="微博需要登录状态才能搜索。在「系统设置 → 平台账号」粘贴 weibo.com 登录后的 Cookie。Cookie 失效后这里会显示原因。" href="#/settings/accounts" action="去粘贴 Cookie" />}
           {draft.type === "bili" && <BuiltinNote text="B 站视频搜索免登录，按发布时间取最新的视频。" />}
           {draft.type === "local" &&
@@ -455,6 +526,8 @@ export function SourceEditor({ id }: { id: string | null }) {
               <BuiltinNote text="外部系统或采购的数据服务通过开放接口 POST /open/v1/ingest 推送的内容都记在这个源下。" href="#/api" action="查看开放接口" />
             ) : draft.config.site === "manual" ? (
               <BuiltinNote text="在「采集结果」或项目页点「补录舆情」手动录入的内容记在这个源下。" href="#/results" action="去补录" />
+            ) : draft.config.site === "import" ? (
+              <BuiltinNote text="在「西藏专项 → 数据导出与补齐」导入的 Excel / CSV（采购的舆情系统导出的数据等）记在这个源下。" href="#/data" action="去导入" />
             ) : (
               <>
                 {draft.config.site === "ctrip" ? (
