@@ -21,6 +21,8 @@ export const DEFAULT_MEDIA: MediaEntry[] = [
     ["news.cn", "xinhuanet.com", "xinhuanet.cn", "xinhua.org"],
     [
       { platform: "douyin", name: "新华社", uid: "MS4wLjABAAAAxA44mxJVod_Aq5wc0cZrbZHJ2S_DnoJctGpb_mOvsxs" },
+      { platform: "kuaishou", name: "新华社", uid: "3xn6c2uptz65rsq" },
+      { platform: "kuaishou", name: "快 看", uid: "3xycyqdept5gtn6" },
     ],
   ),
   m(
@@ -28,7 +30,10 @@ export const DEFAULT_MEDIA: MediaEntry[] = [
     "central",
     ["人民日报", "人民网", "人民日报客户端", "人民日报海外版", "人民日报评论", "人民视频", "侠客岛", "人民网西藏频道", "人民网评", "人民日报新媒体"],
     ["people.com.cn", "people.cn", "peopleapp.com"],
-    [{ platform: "douyin", name: "人民日报", uid: "MS4wLjABAAAA8U_l6rBzmy7bcy6xOJel4v0RzoR_wfAubGPeJimN__4" }],
+    [
+      { platform: "douyin", name: "人民日报", uid: "MS4wLjABAAAA8U_l6rBzmy7bcy6xOJel4v0RzoR_wfAubGPeJimN__4" },
+      { platform: "kuaishou", name: "人民日报", uid: "3xuk66hz8hvt23e" },
+    ],
   ),
   m(
     "中央广播电视总台",
@@ -38,6 +43,9 @@ export const DEFAULT_MEDIA: MediaEntry[] = [
     [
       { platform: "douyin", name: "央视新闻", uid: "MS4wLjABAAAAgq8cb7cn9ByhZbmx-XQDdRTvFzmJeBBXOUO4QflP96M" },
       { platform: "douyin", name: "央视网文旅", uid: "MS4wLjABAAAAOBGIKj74NB6N-Zxca8Cm5FMS2ee3AOhv-qIURi-3xk8" },
+      { platform: "kuaishou", name: "央视新闻", uid: "3xk46q9cdnvgife" },
+      { platform: "kuaishou", name: "央视网", uid: "3xyudn6sz9nwksq" },
+      { platform: "kuaishou", name: "央视频", uid: "3xqbri2seru7w4e" },
     ],
   ),
   m(
@@ -45,7 +53,11 @@ export const DEFAULT_MEDIA: MediaEntry[] = [
     "central",
     ["经济日报", "中国经济网", "经济日报客户端", "经济日报新闻客户端"],
     ["ce.cn", "paper.ce.cn", "jingji.com.cn"],
-    [{ platform: "douyin", name: "经济日报", uid: "MS4wLjABAAAAAI5NlnACEgEN-kvqlL6rVvZ9XKBXx-Bt_M1RVw8SJJ4" }],
+    [
+      { platform: "douyin", name: "经济日报", uid: "MS4wLjABAAAAAI5NlnACEgEN-kvqlL6rVvZ9XKBXx-Bt_M1RVw8SJJ4" },
+      { platform: "kuaishou", name: "经济日报", uid: "3x4qmpv8v6dpzgy" },
+      { platform: "kuaishou", name: "经济日报视点", uid: "3xgmg5uvzqv3nc4" },
+    ],
   ),
   m(
     "西藏日报",
@@ -55,6 +67,7 @@ export const DEFAULT_MEDIA: MediaEntry[] = [
     [
       { platform: "douyin", name: "西藏日报", uid: "MS4wLjABAAAA5jvZ5QKUw2XBVmdLWAH-HwJVsN9IMbNiZQv0gXLXojQ" },
       { platform: "douyin", name: "西藏新闻", uid: "MS4wLjABAAAAYVrl-JKpFZ0yyZ3hj1UxtMfvakMNQCUJPgm7-Miu6U0" },
+      { platform: "kuaishou", name: "西藏日报", uid: "3xfz4rm4q8saivc" },
     ],
   ),
   m(
@@ -62,14 +75,20 @@ export const DEFAULT_MEDIA: MediaEntry[] = [
     "regional",
     ["西藏广播电视台", "西藏卫视", "西藏电视台", "西藏人民广播电台", "西藏之声", "珠峰云", "西藏网络广播电视台", "西藏广电"],
     ["vtibet.cn", "vtibet.com"],
-    [{ platform: "douyin", name: "西藏广播电视台", uid: "MS4wLjABAAAAf396o-oKqHSDbrSsyJ9-oOFB99JPRuETILV37SE8cW5NTjVvOsu2Sn5CjmsWtlan" }],
+    [
+      { platform: "douyin", name: "西藏广播电视台", uid: "MS4wLjABAAAAf396o-oKqHSDbrSsyJ9-oOFB99JPRuETILV37SE8cW5NTjVvOsu2Sn5CjmsWtlan" },
+      { platform: "kuaishou", name: "西藏广播电视台", uid: "3xzdi2xhk7umvpg" },
+    ],
   ),
   m(
     "中国西藏网",
     "central",
     ["中国西藏网"],
     ["tibet.cn"],
-    [{ platform: "douyin", name: "中国西藏网", uid: "MS4wLjABAAAAibXqQFRVxW5RQ4k2YRqeJy3MS5BqOpt9_AKuCfU4Fnk" }],
+    [
+      { platform: "douyin", name: "中国西藏网", uid: "MS4wLjABAAAAibXqQFRVxW5RQ4k2YRqeJy3MS5BqOpt9_AKuCfU4Fnk" },
+      { platform: "kuaishou", name: "中国西藏网", uid: "3xxzagjvu3q7yw6" },
+    ],
   ),
   m("光明日报", "central", ["光明日报", "光明网"], ["gmw.cn"]),
   m("中国日报", "central", ["中国日报", "中国日报网", "China Daily", "中国日报双语新闻"], ["chinadaily.com.cn"]),
@@ -85,7 +104,10 @@ export const DEFAULT_MEDIA: MediaEntry[] = [
     "gov",
     ["西藏文旅", "西藏自治区文化和旅游厅", "文化西藏", "西藏旅游发布"],
     ["wlt.xizang.gov.cn"],
-    [{ platform: "douyin", name: "西藏文旅", uid: "MS4wLjABAAAA58iQKgdXIup-18sRcwX-V1K0PBllitsINZrQ09mczKU" }],
+    [
+      { platform: "douyin", name: "西藏文旅", uid: "MS4wLjABAAAA58iQKgdXIup-18sRcwX-V1K0PBllitsINZrQ09mczKU" },
+      { platform: "kuaishou", name: "西藏文旅", uid: "3xpvmnn35kdnmby" },
+    ],
   ),
   m("地市政务新媒体", "gov", ["拉萨发布", "日喀则发布", "昌都发布", "林芝发布", "山南发布", "那曲发布", "阿里发布", "拉萨文旅", "日喀则文旅", "昌都文旅", "林芝文旅", "山南文旅", "那曲文旅", "阿里文旅", "林芝市文化和旅游局", "拉萨市文化和旅游局"], []),
 ];

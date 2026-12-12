@@ -66,7 +66,7 @@ export function isPlatform(v: unknown): v is Platform {
  *  - 搜索型（mode=search）：拿项目的搜索词去搜，跟随项目的采集周期；
  *  - 订阅型（mode=feed）：定时抓栏目页 / RSS / 接口的最新内容，再用项目关键词匹配。
  */
-export type SourceType = "so360" | "deepseek" | "bili" | "weibo" | "local" | "api" | "rss" | "html" | "json" | "paper" | "weibo_user" | "douyin_user";
+export type SourceType = "so360" | "deepseek" | "bili" | "weibo" | "local" | "api" | "rss" | "html" | "json" | "paper" | "weibo_user" | "douyin_user" | "kuaishou_user";
 export type SourceMode = "search" | "feed";
 
 export const SOURCE_TYPES: Record<SourceType, { label: string; mode: SourceMode; description: string }> = {
@@ -82,6 +82,7 @@ export const SOURCE_TYPES: Record<SourceType, { label: string; mode: SourceMode;
   paper: { label: "数字报（报纸电子版）", mode: "feed", description: "按日期逐版读取报纸电子版（人民日报、经济日报等），可补采历史日期，原文链接可核验" },
   weibo_user: { label: "微博账号", mode: "feed", description: "按账号读取官方媒体、政务微博的发文（可按关键词和日期补采历史），需要微博 Cookie" },
   douyin_user: { label: "抖音账号", mode: "feed", description: "按账号主页读取官方媒体抖音历史视频（由本机采集器按时间窗滚动补采），需要本机采集器已登录抖音" },
+  kuaishou_user: { label: "快手账号", mode: "feed", description: "按账号主页读取官方媒体快手历史视频（由本机采集器按时间窗滚动补采），需要本机采集器已登录快手" },
 };
 
 /** 界面上怎么称呼一个信息源：「接口推送」「手动补录」虽然类型是 local，但不是本机采集器。 */
@@ -1123,7 +1124,7 @@ export function isMediaLevel(v: unknown): v is MediaLevel {
   return v === "central" || v === "regional" || v === "gov" || v === "other";
 }
 
-/** 官方媒体的平台账号。微博填 uid、抖音填 sec_uid 才能按账号补采历史；其它平台按账号名识别 */
+/** 官方媒体的平台账号。微博填 uid、抖音填 sec_uid、快手填 eid 才能按账号补采历史；其它平台按账号名识别 */
 export type MediaAccount = { platform: Platform; name: string; uid?: string };
 
 /**
@@ -1148,6 +1149,19 @@ export function douyinSecUidOf(text: string): string {
     return /douyin\.com\/user\/([A-Za-z0-9_-]{12,120})(?:[/?#]|$)/i.exec(t)?.[1] ?? "";
   }
   return /^MS4w[A-Za-z0-9_-]{8,116}$/.test(t) ? t : "";
+}
+
+/**
+ * 从快手 eid 或主页链接里取出 eid：
+ * https://www.kuaishou.com/profile/3xn6c2uptz65rsq 或直接粘贴 3xn6c2uptz65rsq
+ */
+export function kuaishouEidOf(text: string): string {
+  const t = String(text ?? "").trim();
+  if (!t) return "";
+  if (/^(?:https?:)?\/\/|^www\.|kuaishou\.com\//i.test(t)) {
+    return /kuaishou\.com\/profile\/([A-Za-z0-9_-]{8,40})(?:[/?#]|$)/i.exec(t)?.[1] ?? "";
+  }
+  return /^3x[a-z0-9]{10,24}$/i.test(t) ? t : "";
 }
 
 /**

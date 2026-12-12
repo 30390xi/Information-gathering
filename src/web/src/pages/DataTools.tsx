@@ -220,7 +220,7 @@ function BackfillPanel() {
   const sources = useApi<SourceView[]>("/api/sources");
   const jobs = useApi<Backfill[]>("/api/backfills");
   const today = todayDay();
-  const options = (sources.data ?? []).filter((s) => s.type === "paper" || s.type === "weibo_user" || s.type === "douyin_user");
+  const options = (sources.data ?? []).filter((s) => s.type === "paper" || s.type === "weibo_user" || s.type === "douyin_user" || s.type === "kuaishou_user");
   const [sourceId, setSourceId] = useState("");
   const [start, setStart] = useState(`${today.slice(0, 4)}-01-01`);
   const [end, setEnd] = useState(shiftDay(today, -1));
@@ -267,9 +267,9 @@ function BackfillPanel() {
   };
   const selected = options.find((s) => s.id === sourceId);
   return (
-    <Panel title="补采历史（数字报、微博账号、抖音账号）">
+    <Panel title="补采历史（数字报、微博账号、抖音账号、快手账号）">
       <p className="mb-3 max-w-[60em] text-[14px] text-ink-2">
-        数字报逐天读取每一版，只保留写到西藏的稿件；微博账号按月份读取官方媒体账号含关键词的发文（需要微博 Cookie，并在「西藏专项设置 → 官方媒体」填微博 uid）；抖音账号按时间窗滚动读取官方媒体抖音主页历史视频（在「西藏专项设置 → 官方媒体」填抖音 sec_uid，发起任务后由本机采集器 <code className="rounded bg-sunken px-1 py-0.5 text-[12px]">node scripts/local-collector.mjs backfill</code> 执行）。补到的内容和定时采集一样入库、匹配项目、送 AI 研判。
+        数字报逐天读取每一版，只保留写到西藏的稿件；微博账号按月份读取官方媒体账号含关键词的发文（需要微博 Cookie，并在「西藏专项设置 → 官方媒体」填微博 uid）；抖音 / 快手账号按时间窗读取官方媒体主页历史视频（在「西藏专项设置 → 官方媒体」填抖音 sec_uid / 快手 eid，发起任务后由本机采集器 <code className="rounded bg-sunken px-1 py-0.5 text-[12px]">node scripts/local-collector.mjs backfill</code> 执行）。补到的内容和定时采集一样入库、匹配项目、送 AI 研判。
       </p>
       {sources.error && <ErrorNote message={sources.error} />}
       {!options.length && sources.data && <p className="text-[14px] text-ink-3">还没有数字报或微博账号信息源：在「信息源 → 添加信息源」里添加。</p>}
@@ -291,7 +291,7 @@ function BackfillPanel() {
           <Field label="结束日期">
             <input type="date" className="field" value={end} max={today} onChange={(e) => setEnd(e.target.value)} />
           </Field>
-          <Button variant="primary" busy={busy} icon={<History className="size-4" aria-hidden />} onClick={() => void startJob()} disabled={!sourceId || (selected ? !selected.available && (selected.type === "weibo_user" || selected.type === "douyin_user") : false)}>
+          <Button variant="primary" busy={busy} icon={<History className="size-4" aria-hidden />} onClick={() => void startJob()} disabled={!sourceId || (selected ? !selected.available && (selected.type === "weibo_user" || selected.type === "douyin_user" || selected.type === "kuaishou_user") : false)}>
             开始补采
           </Button>
           {selected && !selected.available && <span className="pb-2 text-[13px] text-high">{selected.unavailableReason}</span>}

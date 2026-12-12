@@ -677,11 +677,12 @@ async function blockedReason(page, site) {
   return null;
 }
 
-/** 检测抖音等页面是否弹出验证码弹窗（包括 iframe 里的滑块验证码） */
+/** 检测抖音 / 快手等页面是否弹出验证码弹窗（包括 iframe 里的滑块验证码与跳转验证页） */
 async function isCaptchaVisible(page, site) {
-  if (site === "douyin") {
+  if (site === "kuaishou" && /captcha|verify|security/i.test(page.url())) return true;
+  if (site === "douyin" || site === "kuaishou") {
     const cap = await page
-      .locator('#captcha_container, [id*="captcha"], .captcha_verify_container')
+      .locator('#captcha_container, [id*="captcha"], .captcha_verify_container, [class*="captcha-modal"], iframe[src*="captcha"], iframe[src*="verify"]')
       .first()
       .isVisible()
       .catch(() => false);
@@ -1348,9 +1349,13 @@ export function siteStatuses() {
  * 打开这个平台的浏览器让人登录或手动过验证，关掉浏览器窗口就结束。
  * onOpen：窗口打开后调用（桌面版据此告诉用户「窗口已打开」）。
  */
+const LOGIN_EXTRA = {
+  kuaishou: { name: "快手", home: "https://www.kuaishou.com/", tip: "请扫码或用手机号登录快手" },
+};
+
 export async function login(site, { onOpen } = {}) {
-  const s = SITES[site];
-  if (!s) throw new Error(`用法：node scripts/local-collector.mjs login ${Object.keys(SITES).join("|")}`);
+  const s = SITES[site] || LOGIN_EXTRA[site];
+  if (!s) throw new Error(`用法：node scripts/local-collector.mjs login ${[...Object.keys(SITES), ...Object.keys(LOGIN_EXTRA)].join("|")}`);
   if (busy.get(site) === "login") throw new Error(`${s.name}的浏览器窗口已经开着了`);
   if (busy.get(site) === "collect") throw new Error(`${s.name}正在采集，等这个平台采完再登录（或者先停止本轮）`);
   busy.set(site, "login");
@@ -1903,8 +1908,297 @@ async function pushBackfillAccount(jobId, accountName, items, finished) {
   return res;
 }
 
-/** 执行后台「补采历史」中排队的抖音官方账号任务（支持断点续跑，可用 --only 账号名 只补指定账号） */
-export async function runBackfills(onlyNames = []) {
+/** 快手单条作品 JSON → 统一 RawItem */
+function mapKuaishouPhoto(feed, authorFallback) {
+  const photo = feed?.photo && typeof feed.photo === "object" ? feed.photo : feed;
+  const author = feed?.author && typeof feed.author === "object" ? feed.author : null;
+  const id = String(photo?.id || photo?.photoId || "").trim();
+  if (!id) return null;
+  const caption = String(photo?.caption || photo?.originCaption || "").trim();
+  const rawTs = Number(photo?.timestamp || 0);
+  const tsMs = rawTs > 0 ? (rawTs < 1e12 ? rawTs * 1000 : rawTs) : 0;
+  return {
+    url: `https://www.kuaishou.com/short-video/${id}`,
+    title: firstSentence(caption) || `快手视频 ${id}`,
+    summary: caption.slice(0, 1000) || null,
+    author: author?.name || photo?.userName || authorFallback || null,
+    siteName: "快手",
+    publishedAt: tsMs > 0 ? new Date(tsMs).toISOString() : null,
+    imageUrl: photo?.coverUrl || photo?.photoUrl || null,
+    platform: "kuaishou",
+    metrics: {
+      views: parseCount(photo?.viewCount),
+      likes: parseCount(photo?.realLikeCount ?? photo?.likeCount),
+      comments: parseCount(photo?.commentCount),
+      shares: parseCount(photo?.shareCount),
+      collects: parseCount(photo?.collectCount),
+    },
+    raw: {
+      photoId: id,
+      authorEid: author?.id || author?.eid || null,
+      authorVerified: Boolean(author?.verified || author?.verifiedStatus?.verified || author?.verifiedDetail?.newVerified),
+    },
+  };
+}
+
+/** 快手专用平滑下滑：稳妥节奏，降低黑屏/服务器异常限流概率 */
+async function scrollKuaishouSlowly(page, nudge = false) {
+  if (nudge) {
+    await page.mouse.wheel(0, -260).catch(() => undefined);
+    await page.waitForTimeout(300);
+  }
+  for (let step = 0; step < 2; step += 1) {
+    await page.mouse.wheel(0, 680 + Math.floor(Math.random() * 260)).catch(() => undefined);
+    await page.waitForTimeout(350 + Math.floor(Math.random() * 220));
+  }
+  await page
+    .evaluate(() => {
+      const containers = [...document.querySelectorAll("div,ul,section,main")].filter((d) => {
+        try {
+          return d.scrollHeight > d.clientHeight + 200;
+        } catch {
+          return false;
+        }
+      });
+      for (const d of containers) {
+        try {
+          d.scrollBy({ top: 1000, behavior: "smooth" });
+        } catch {
+          /* ignore */
+        }
+      }
+      window.scrollBy({ top: 1000, behavior: "smooth" });
+    })
+    .catch(() => undefined);
+}
+
+/** 检测快手是否出现「黑屏 / 服务器异常 / 系统繁忙」软限流 */
+async function isKuaishouServerError(page) {
+  const txt = await page.evaluate(() => (document.body?.innerText || "").trim().slice(0, 1200)).catch(() => "");
+  if (!txt) return true;
+  return /服务器异常|网络异常|系统繁忙|请稍后再试|加载失败|服务不可用/.test(txt);
+}
+
+/** 抓取单个快手官方账号主页在 [startMs, endMs] 时间窗内的历史视频（拦截 /rest/v/profile/feed 与 /graphql） */
+async function scrapeKuaishouProfile(page, account, startMs, endMs) {
+  const byUrl = new Map();
+  let reqs = 0;
+  let pcursor = "";
+  let minTs = Infinity;
+  let notify = null;
+  const waitResp = (ms) =>
+    new Promise((resolve) => {
+      const t = setTimeout(() => {
+        notify = null;
+        resolve(false);
+      }, ms);
+      notify = () => {
+        clearTimeout(t);
+        notify = null;
+        resolve(true);
+      };
+    });
+
+  const ingestFeeds = (feeds) => {
+    for (const feed of feeds) {
+      const photo = feed?.photo && typeof feed.photo === "object" ? feed.photo : feed;
+      const rawTs = Number(photo?.timestamp || 0);
+      const c = rawTs > 0 ? (rawTs < 1e12 ? rawTs * 1000 : rawTs) : 0;
+      const isTop = Boolean(photo?.profileUserTopPhoto || feed?.pinned || photo?.pinned || photo?.isTop || feed?.isTop);
+      if (c > 0 && !isTop && c < minTs) minTs = c;
+      if (!c || c < startMs || c > endMs) continue;
+      const item = mapKuaishouPhoto(feed, account.name);
+      if (item) byUrl.set(item.url, item);
+    }
+  };
+
+  const onResp = async (res) => {
+    const u = res.url();
+    if (!u.includes("/rest/v/profile/feed") && !u.includes("/graphql")) return;
+    const j = await res.json().catch(() => null);
+    if (!j) return;
+    const pl = u.includes("/rest/v/profile/feed") ? j : j?.data?.visionProfilePhotoList;
+    if (!pl || !Array.isArray(pl.feeds)) return;
+    reqs += 1;
+    pcursor = String(pl.pcursor ?? "");
+    ingestFeeds(pl.feeds);
+    if (notify) notify();
+  };
+
+  page.on("response", onResp);
+  try {
+    const firstP = waitResp(8_000);
+    await page.goto(`https://www.kuaishou.com/profile/${account.uid}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await firstP;
+    await page.waitForTimeout(2_000);
+
+    // 尝试提取首屏 SSR 嵌入的 __APOLLO_STATE__ 作品
+    const ssrFeeds = await page
+      .evaluate(() => {
+        const st = window.__APOLLO_STATE__;
+        if (!st || typeof st !== "object") return [];
+        const out = [];
+        for (const [k, v] of Object.entries(st)) {
+          if (k.startsWith("VisionVideoDetailPhoto:") && v && typeof v === "object" && v.id) {
+            out.push({ photo: v });
+          }
+        }
+        return out;
+      })
+      .catch(() => []);
+    if (Array.isArray(ssrFeeds) && ssrFeeds.length) ingestFeeds(ssrFeeds);
+
+    if (reqs === 0 && !byUrl.size) {
+      if (await isCaptchaVisible(page, "kuaishou")) {
+        if (!(await waitForManualCaptcha(page, "kuaishou"))) throw blockedError("出现验证码");
+      } else {
+        const reason = await blockedReason(page, "kuaishou");
+        if (reason) throw blockedError(reason);
+      }
+    }
+
+    let rnd = 0;
+    let idle = 0;
+    let lastReqs = -1;
+    while (idle < 20 && rnd < 250) {
+      rnd += 1;
+      const p = waitResp(2_800);
+      await scrollKuaishouSlowly(page, idle >= 3);
+      await p;
+      await jitter(600, 1_100);
+      if (minTs < startMs) break;
+      if (reqs === lastReqs) {
+        idle += 1;
+        if (idle === 5 || idle === 12) {
+          if (await isCaptchaVisible(page, "kuaishou")) {
+            if (await waitForManualCaptcha(page, "kuaishou")) {
+              idle = 0;
+              continue;
+            }
+            throw blockedError("出现验证码");
+          }
+          const reason = await blockedReason(page, "kuaishou");
+          if (reason) throw blockedError(reason);
+        }
+      } else {
+        idle = 0;
+        lastReqs = reqs;
+      }
+      if (pcursor === "no_more" && idle >= 3) break;
+      if (rnd % 15 === 0) {
+        const earliest = Number.isFinite(minTs) ? new Date(minTs).toISOString().slice(0, 10) : "-";
+        log(`[kuaishou-backfill] ${account.name} 第 ${rnd} 轮，请求 ${reqs} 次，窗内 ${byUrl.size} 条，最早非置顶 ${earliest}`);
+      }
+    }
+  } finally {
+    page.off("response", onResp);
+  }
+  return [...byUrl.values()];
+}
+
+/** 抓取快手全局视频搜索（拦截 /rest/v/search/feed 与 /graphql）：搜「媒体名 + 涉藏词」，保留时间窗内全部视频并按 URL 去重 */
+async function scrapeKuaishouSearch(page, account, keywords, startMs, endMs) {
+  const byUrl = new Map();
+  let pcursor = "";
+  let reqs = 0;
+  let notify = null;
+  const waitResp = (ms) =>
+    new Promise((resolve) => {
+      const t = setTimeout(() => {
+        notify = null;
+        resolve(false);
+      }, ms);
+      notify = () => {
+        clearTimeout(t);
+        notify = null;
+        resolve(true);
+      };
+    });
+
+  const ingestFeeds = (feeds) => {
+    for (const feed of feeds) {
+      const photo = feed?.photo && typeof feed.photo === "object" ? feed.photo : feed;
+      const rawTs = Number(photo?.timestamp || 0);
+      const c = rawTs > 0 ? (rawTs < 1e12 ? rawTs * 1000 : rawTs) : 0;
+      if (!c || c < startMs || c > endMs) continue;
+      const item = mapKuaishouPhoto(feed, null);
+      if (item) byUrl.set(item.url, item);
+    }
+  };
+
+  const onResp = async (res) => {
+    const u = res.url();
+    if (!u.includes("/rest/v/search/feed") && !u.includes("/graphql")) return;
+    const j = await res.json().catch(() => null);
+    if (!j) return;
+    const sp = u.includes("/rest/v/search/feed") ? j : j?.data?.visionSearchPhoto;
+    if (!sp || !Array.isArray(sp.feeds)) return;
+    reqs += 1;
+    pcursor = String(sp.pcursor ?? "");
+    ingestFeeds(sp.feeds);
+    if (notify) notify();
+  };
+
+  page.on("response", onResp);
+  try {
+    for (let ki = 0; ki < keywords.length; ki += 1) {
+      const kw = keywords[ki];
+      const query = `${account.name} ${kw}`;
+      pcursor = "";
+      const beforeReqs = reqs;
+      const firstP = waitResp(8_000);
+      await page.goto(`https://www.kuaishou.com/search/video?searchKey=${encodeURIComponent(query)}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+      await firstP;
+      await page.waitForTimeout(1_500);
+
+      if (reqs === beforeReqs) {
+        if (await isCaptchaVisible(page, "kuaishou")) {
+          if (!(await waitForManualCaptcha(page, "kuaishou"))) throw blockedError("出现验证码");
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => undefined);
+          await page.waitForTimeout(2_500);
+        } else if (await isKuaishouServerError(page)) {
+          log(`[kuaishou-backfill] 搜「${query}」疑似触发黑屏/服务器异常，冷却 30 秒后重试…`);
+          await jitter(28_000, 35_000);
+          const retryP = waitResp(8_000);
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => undefined);
+          await retryP;
+          await page.waitForTimeout(2_000);
+        }
+      }
+
+      let rnd = 0;
+      let idle = 0;
+      while (rnd < 6 && idle < 3 && pcursor !== "no_more") {
+        rnd += 1;
+        const prev = reqs;
+        const p = waitResp(3_000);
+        await scrollKuaishouSlowly(page, idle >= 1);
+        await p;
+        await jitter(1_000, 1_800);
+        if (reqs === prev) {
+          idle += 1;
+          if (await isCaptchaVisible(page, "kuaishou")) {
+            if (await waitForManualCaptcha(page, "kuaishou")) {
+              idle = 0;
+              continue;
+            }
+            throw blockedError("出现验证码");
+          }
+        } else {
+          idle = 0;
+        }
+      }
+      log(`[kuaishou-backfill] ${account.name} [${ki + 1}/${keywords.length}] 搜「${query}」→ 累计窗内 ${byUrl.size} 条`);
+      await jitter(4_000, 7_000);
+    }
+  } finally {
+    page.off("response", onResp);
+  }
+  return [...byUrl.values()];
+}
+
+/** 执行后台「补采历史」中排队的抖音 / 快手官方账号任务（支持断点续跑，可用 --only 账号名、--platform 过滤） */
+export async function runBackfills(onlyNames = [], onlyPlatform = "") {
   if (!isConfigured()) throw new Error("请设置环境变量 SERVER_URL 和 API_KEY（可以写在项目根目录的 .env.collector 里）");
   let jobs;
   try {
@@ -1915,70 +2209,90 @@ export async function runBackfills(onlyNames = []) {
     if (/404|接口不存在/.test(String(err?.message || err))) return;
     throw err;
   }
+  if (onlyPlatform) jobs = jobs.filter((j) => (j.platform || "douyin") === onlyPlatform);
   if (!jobs.length) {
-    log("没有待执行的抖音官方账号补采任务");
+    log("没有待执行的官方账号补采任务");
     return;
   }
-  log(`发现 ${jobs.length} 个抖音官方账号补采任务${onlyNames.length ? `（仅执行：${onlyNames.join("、")}）` : ""}`);
-  const ctx = await openContext("douyin", cfg.headless);
-  const page = ctx.pages()[0] || (await ctx.newPage());
-  // 只屏蔽视频流（mp4/m4s）省流量；不屏蔽图片，确保弹窗验证码图片能正常显示供人工通过
-  await page.route(/\.(mp4|m4s)(\?.*)?$/i, (r) => r.abort());
-  try {
-    for (const job of jobs) {
-      let accounts = Array.isArray(job.accounts) ? job.accounts : [];
-      if (onlyNames.length) {
-        accounts = accounts.filter((a) => onlyNames.includes(a.name) || onlyNames.includes(a.mediaName));
+  log(`发现 ${jobs.length} 个官方账号补采任务${onlyNames.length ? `（仅执行：${onlyNames.join("、")}）` : ""}`);
+
+  for (const job of jobs) {
+    const platform = job.platform === "kuaishou" ? "kuaishou" : "douyin";
+    const platformName = platform === "kuaishou" ? "快手" : "抖音";
+    let accounts = Array.isArray(job.accounts) ? job.accounts : [];
+    if (onlyNames.length) {
+      accounts = accounts.filter((a) => onlyNames.includes(a.name) || onlyNames.includes(a.mediaName));
+    }
+    if (!accounts.length) {
+      if (!onlyNames.length) {
+        await call(`/open/v1/collector/backfills/${job.id}/progress`, {
+          method: "POST",
+          body: JSON.stringify({ items: [], failed: true, error: `没有配置${platformName}账号 ID` }),
+        });
+      } else {
+        log(`[${platform}-backfill #${job.id}] 未找到匹配的账号：${onlyNames.join("、")}`);
       }
-      if (!accounts.length) {
-        if (!onlyNames.length) {
-          await call(`/open/v1/collector/backfills/${job.id}/progress`, {
-            method: "POST",
-            body: JSON.stringify({ items: [], failed: true, error: "没有配置抖音账号 sec_uid" }),
-          });
-        } else {
-          log(`[douyin-backfill #${job.id}] 未找到匹配的账号：${onlyNames.join("、")}`);
-        }
-        continue;
-      }
+      continue;
+    }
+
+    const ctx = await openContext(platform, cfg.headless);
+    const page = ctx.pages()[0] || (await ctx.newPage());
+    // 只屏蔽视频流（mp4/m4s）省流量；不屏蔽图片，确保弹窗验证码图片能正常显示供人工通过
+    await page.route(/\.(mp4|m4s)(\?.*)?$/i, (r) => r.abort());
+    try {
       const keywords = Array.isArray(job.keywords) && job.keywords.length ? job.keywords : ["西藏", "拉萨", "林芝", "日喀则", "昌都", "山南", "那曲", "阿里", "布达拉宫", "珠峰", "纳木错", "羊卓雍措"];
       const startMs = Date.parse(`${job.startDay}T00:00:00+08:00`);
       const endMs = Date.parse(`${job.endDay}T23:59:59.999+08:00`);
       const startIdx = onlyNames.length ? 0 : Math.min(Math.max(Number(job.done) || 0, 0), accounts.length);
-      log(`[douyin-backfill #${job.id}] ${job.sourceName}（${job.startDay} 至 ${job.endDay}），从第 ${startIdx + 1}/${accounts.length} 个账号开始`);
+      log(`[${platform}-backfill #${job.id}] ${job.sourceName}（${job.startDay} 至 ${job.endDay}），从第 ${startIdx + 1}/${accounts.length} 个账号开始`);
       for (let i = startIdx; i < accounts.length; i += 1) {
         const acc = accounts[i];
         const useSearch = acc.mode === "search" && keywords.length > 0;
-        log(`[douyin-backfill #${job.id}] 开始 ${acc.name}（${useSearch ? `搜索 Ta 的作品 · ${keywords.length} 词` : "主页时间窗遍历"}）`);
+        const modeText =
+          platform === "kuaishou"
+            ? useSearch
+              ? `快手全局搜索 · ${keywords.length} 词（保留全部媒体并动态收录新媒体）`
+              : "快手主页时间窗遍历"
+            : useSearch
+              ? `搜索 Ta 的作品 · ${keywords.length} 词`
+              : "主页时间窗遍历";
+        log(`[${platform}-backfill #${job.id}] 开始 ${acc.name}（${modeText}）`);
         try {
-          const items = useSearch
-            ? await scrapeDouyinProfileSearch(page, acc, keywords, startMs, endMs)
-            : await scrapeDouyinProfileTraverse(page, acc, startMs, endMs);
-          siteStatus.douyin = { ok: true, error: null, at: new Date().toISOString() };
+          const items =
+            platform === "kuaishou"
+              ? useSearch
+                ? await scrapeKuaishouSearch(page, acc, keywords, startMs, endMs)
+                : await scrapeKuaishouProfile(page, acc, startMs, endMs)
+              : useSearch
+                ? await scrapeDouyinProfileSearch(page, acc, keywords, startMs, endMs)
+                : await scrapeDouyinProfileTraverse(page, acc, startMs, endMs);
+          if (platform === "douyin") siteStatus.douyin = { ok: true, error: null, at: new Date().toISOString() };
           const r = await pushBackfillAccount(job.id, acc.name, items, i === accounts.length - 1);
           const d = r?.data;
-          log(`[douyin-backfill #${job.id}] ${acc.name}（${i + 1}/${accounts.length}）窗内 ${items.length} 条，新入库 ${d?.inserted ?? 0}，收进项目 ${d?.matched ?? 0}`);
+          log(`[${platform}-backfill #${job.id}] ${acc.name}（${i + 1}/${accounts.length}）窗内 ${items.length} 条，新入库 ${d?.inserted ?? 0}，收进项目 ${d?.matched ?? 0}`);
           if (d?.status === "cancelled" || d?.status === "done") break;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          log(`[douyin-backfill #${job.id}] ${acc.name} 失败：${msg}`);
+          log(`[${platform}-backfill #${job.id}] ${acc.name} 失败：${msg}`);
           if (err?.blocked) {
-            siteStatus.douyin = { ok: false, error: msg, at: new Date().toISOString() };
-            void heartbeat();
+            if (platform === "douyin") {
+              siteStatus.douyin = { ok: false, error: msg, at: new Date().toISOString() };
+              void heartbeat();
+            }
             await call(`/open/v1/collector/backfills/${job.id}/progress`, {
               method: "POST",
-              body: JSON.stringify({ items: [], accountName: acc.name, advance: false, failed: true, error: `抖音${msg}（在账号「${acc.name}」中断，请重新登录或过验证后点断点续跑）` }),
+              body: JSON.stringify({ items: [], accountName: acc.name, advance: false, failed: true, error: `${platformName}${msg}（在账号「${acc.name}」中断，请重新登录或过验证后点断点续跑）` }),
             }).catch(() => undefined);
             break;
           }
           // 非风控类单账号异常：推进进度并继续下一个账号
           await pushBackfillAccount(job.id, acc.name, [], i === accounts.length - 1).catch(() => undefined);
         }
-        await jitter(4_000, 8_000);
+        await jitter(platform === "kuaishou" ? 8_000 : 4_000, platform === "kuaishou" ? 14_000 : 8_000);
       }
+    } finally {
+      await ctx.close().catch(() => undefined);
     }
-  } finally {
-    await ctx.close().catch(() => undefined);
   }
 }
 
@@ -1990,17 +2304,22 @@ async function serve() {
 }
 
 const [cmd, arg, ...restArgs] = process.argv.slice(2);
-const parseOnlyNames = (args) => {
-  const idx = args.indexOf("--only");
-  const raw = idx >= 0 ? args[idx + 1] : args.find((a) => a.startsWith("--only="))?.slice(7);
-  return raw ? raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean) : [];
+const parseFlag = (args, name) => {
+  const idx = args.indexOf(name);
+  if (idx >= 0 && args[idx + 1]) return args[idx + 1];
+  return args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
 };
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
-  const onlyNames = parseOnlyNames([arg, ...restArgs].filter(Boolean));
-  const job = cmd === "login" ? login(arg) : cmd === "run" ? runOnce() : cmd === "backfill" ? runBackfills(onlyNames) : cmd === "serve" ? serve() : null;
+  const allArgs = [arg, ...restArgs].filter(Boolean);
+  const onlyNames = parseFlag(allArgs, "--only")
+    .split(/[,，]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const onlyPlatform = parseFlag(allArgs, "--platform").trim().toLowerCase();
+  const job = cmd === "login" ? login(arg) : cmd === "run" ? runOnce() : cmd === "backfill" ? runBackfills(onlyNames, onlyPlatform) : cmd === "serve" ? serve() : null;
   if (!job) {
-    console.log(`用法：node scripts/local-collector.mjs login ${Object.keys(SITES).join("|")} | run | backfill [--only 账号名] | serve`);
+    console.log(`用法：node scripts/local-collector.mjs login ${[...Object.keys(SITES), ...Object.keys(LOGIN_EXTRA)].join("|")} | run | backfill [--only 账号名] [--platform douyin|kuaishou] | serve`);
     process.exit(1);
   }
   job.catch((err) => {

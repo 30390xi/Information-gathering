@@ -24,6 +24,7 @@ import {
   defaultCollectorOptions,
   isCollectorSite,
   douyinSecUidOf,
+  kuaishouEidOf,
   weiboUidOf,
   type CollectorOptions,
 } from "../../shared/types.ts";
@@ -212,6 +213,18 @@ const TIBET_SEEDS: Seed[] = [
     intervalHours: 12,
     builtin: false,
   },
+  {
+    id: "kuaishou-media",
+    name: "官方媒体快手账号",
+    type: "kuaishou_user",
+    platform: "kuaishou",
+    scope: "public",
+    config: { fromMedia: true, accounts: [] },
+    enabled: true,
+    fetchContent: false,
+    intervalHours: 12,
+    builtin: false,
+  },
 ];
 
 function insertSeed(s: Seed): void {
@@ -240,6 +253,11 @@ export function seedSources(): void {
     const dy = TIBET_SEEDS.find((s) => s.id === "douyin-media");
     if (dy) insertSeed(dy);
     setSetting("seeded_douyin_media", true);
+  }
+  if (!getSetting<boolean>("seeded_kuaishou_media", false)) {
+    const ks = TIBET_SEEDS.find((s) => s.id === "kuaishou-media");
+    if (ks) insertSeed(ks);
+    setSetting("seeded_kuaishou_media", true);
   }
 }
 
@@ -301,11 +319,20 @@ function douyinUserHasAccounts(source: SourceRow): boolean {
   return getTibetSettings().media.some((m) => m.enabled && m.accounts.some((a) => a.platform === "douyin" && a.uid));
 }
 
+/** 快手账号源有没有可读的账号：自己填的，或（勾选了时）官方媒体库里填了 eid 的 */
+function kuaishouUserHasAccounts(source: SourceRow): boolean {
+  const cfg = source.config as { accounts?: { uid?: string }[]; fromMedia?: boolean };
+  if ((cfg.accounts ?? []).some((a) => a.uid)) return true;
+  if (cfg.fromMedia === false) return false;
+  return getTibetSettings().media.some((m) => m.enabled && m.accounts.some((a) => a.platform === "kuaishou" && a.uid));
+}
+
 /** 源当前能不能用（缺 Cookie、缺密钥、本机采集器没连上等），用于界面提示与跳过采集。 */
 export function sourceAvailability(source: SourceRow): { available: boolean; reason: string | null } {
   if ((source.type === "weibo" || source.type === "weibo_user") && !getCookieHeader("weibo")) return { available: false, reason: "未配置微博 Cookie" };
   if (source.type === "weibo_user" && !weiboUserHasAccounts(source)) return { available: false, reason: "还没有微博账号 uid（在西藏专项设置 → 官方媒体里填）" };
   if (source.type === "douyin_user" && !douyinUserHasAccounts(source)) return { available: false, reason: "还没有抖音账号 sec_uid（在西藏专项设置 → 官方媒体里填）" };
+  if (source.type === "kuaishou_user" && !kuaishouUserHasAccounts(source)) return { available: false, reason: "还没有快手账号 eid（在西藏专项设置 → 官方媒体里填）" };
   if (source.type === "deepseek" && !deepseekKeyFor(source)) return { available: false, reason: "未配置 DeepSeek 密钥" };
   // 负责这个平台的采集器（任何一台）24 小时内联系过才算能用
   if (isCollectorSource(source) && !collectorSeenForSite(String(source.config.site), 24 * 3_600_000)) return { available: false, reason: "本机采集器 24 小时内没有连接" };
@@ -437,6 +464,28 @@ export function cleanSourceConfig(type: SourceType, input: Record<string, unknow
         .slice(0, 30);
       if (!accounts.length && input.fromMedia === false) throw new Error("请至少填写一个抖音账号（sec_uid），或勾选「读取官方媒体库里的抖音账号」");
       return { fromMedia: input.fromMedia !== false, accounts, ...(keywords.length ? { keywords: [...new Set(keywords)] } : {}) };
+    }
+    case "kuaishou_user": {
+      const accounts: { uid: string; name: string }[] = [];
+      for (const a of Array.isArray(input.accounts) ? input.accounts : []) {
+        if (!a || typeof a !== "object") continue;
+        const o = a as Record<string, unknown>;
+        const name = str(o.name, 40);
+        const uid = kuaishouEidOf(str(o.uid, 300));
+        if (!uid) {
+          if (name) throw new Error(`快手账号「${name}」还没填 eid：主页地址 kuaishou.com/profile/ 后面 3x 开头那串字符，也可以直接粘贴主页链接`);
+          continue;
+        }
+        const same = accounts.find((x) => x.uid === uid);
+        if (same) {
+          if (name && same.name === same.uid) same.name = name;
+          continue;
+        }
+        accounts.push({ uid, name: name || uid });
+      }
+      if (accounts.length > 100) throw new Error(`其它快手账号最多 100 个（现在 ${accounts.length} 个）`);
+      if (!accounts.length && input.fromMedia === false) throw new Error("请至少填写一个快手账号（eid），或勾选「读取官方媒体库里的快手账号」");
+      return { fromMedia: input.fromMedia !== false, accounts };
     }
     case "local": {
       const site = isCollectorSite(input.site) || input.site === "push" || input.site === "manual" || input.site === "import" ? input.site : "douyin";

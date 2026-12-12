@@ -10,6 +10,7 @@ import {
   douyinSecUidOf,
   isMediaLevel,
   isPlatform,
+  kuaishouEidOf,
   weiboUidOf,
   type KeywordLibrary,
   type MediaAccount,
@@ -131,7 +132,14 @@ export function cleanMediaList(raw: unknown): MediaEntry[] {
       const n = str(x.name, "", 40);
       if (!n || !isPlatform(x.platform)) continue;
       const rawUid = typeof x.uid === "number" ? String(x.uid) : str(x.uid, "", 240);
-      const uid = x.platform === "weibo" ? weiboUidOf(rawUid) : x.platform === "douyin" ? douyinSecUidOf(rawUid) : "";
+      const uid =
+        x.platform === "weibo"
+          ? weiboUidOf(rawUid)
+          : x.platform === "douyin"
+            ? douyinSecUidOf(rawUid)
+            : x.platform === "kuaishou"
+              ? kuaishouEidOf(rawUid)
+              : "";
       const same = accounts.find((y) => y.platform === x.platform && y.name === n);
       if (same) {
         if (uid && !same.uid) same.uid = uid;
@@ -194,6 +202,32 @@ export function getTibetSettings(): TibetSettings {
     }
     setSetting("seeded_douyin_media_uids", true);
   }
+  // 老库升级：若尚未预填过默认官媒快手 eid，给已有同名媒体补上默认快手账号（不覆盖任何已有配置）
+  if (raw.media && !getSetting<boolean>("seeded_kuaishou_media_uids", false)) {
+    const hasAnyKsUid = media.some((m) => m.accounts.some((a) => a.platform === "kuaishou" && a.uid));
+    if (!hasAnyKsUid) {
+      const defMap = new Map(DEFAULT_MEDIA.map((d) => [d.name, d.accounts.filter((a) => a.platform === "kuaishou" && a.uid)]));
+      let changed = false;
+      for (const m of media) {
+        const defaults = defMap.get(m.name);
+        if (!defaults?.length) continue;
+        for (const da of defaults) {
+          const same = m.accounts.find((x) => x.platform === "kuaishou" && x.name === da.name);
+          if (same) {
+            if (!same.uid) {
+              same.uid = da.uid;
+              changed = true;
+            }
+          } else {
+            m.accounts.push({ ...da });
+            changed = true;
+          }
+        }
+      }
+      if (changed) setSetting("tibet", { ...raw, media });
+    }
+    setSetting("seeded_kuaishou_media_uids", true);
+  }
   s.settings = { rules: cleanRules(raw.rules), report: cleanReport(raw.report), media, regionTerms: cleanRegionTerms(raw.regionTerms) };
   return s.settings;
 }
@@ -212,6 +246,80 @@ export function updateTibetSettings(patch: TibetSettingsPatch): TibetSettings {
   slot().settings = next;
   if (JSON.stringify([prev.media, prev.regionTerms]) !== JSON.stringify([next.media, next.regionTerms])) bumpTagsVersion();
   return next;
+}
+
+const MEDIA_NAME_RE = /(?:日报|晚报|晨报|商报|都市报|青年报|时报|早报|新闻|新闻社|新闻网|卫视|广播|电视台|广电|融媒|融媒体中心|文旅|文旅厅|文旅局|发布|中工网|人民网|新华网|央视网|光明网|央广网|中国网|环球网|澎湃|观察者网)$/;
+
+/** 判断一个账号名是否像正规媒体/政务号（避免把普通个人博主自动加进官方媒体库） */
+export function isLikelyMediaAccount(name: string, verified = false): boolean {
+  const n = name.trim();
+  if (!n || n.length < 2 || n.length > 20) return false;
+  if (MEDIA_NAME_RE.test(n)) return true;
+  if (verified && /(?:报社|报|媒体|传媒|电视台|广播|新闻|文旅|政务|官方)/.test(n)) return true;
+  return false;
+}
+
+/**
+ * 动态发现并补充官方媒体库（用于快手/抖音全局搜索时顺带收录新媒体源）：
+ * - 已存在的媒体若缺少该平台的 uid/eid，自动补齐；
+ * - 未登记但符合正规媒体特征的新账号，自动以 level="other" 新增到官方媒体库（受 200 上限保护）。
+ */
+export function autoRegisterDiscoveredMedia(
+  candidates: { platform: "kuaishou" | "douyin"; name: string; uid?: string | null; verified?: boolean }[],
+): { added: string[]; enriched: string[] } {
+  if (!candidates.length) return { added: [], enriched: [] };
+  const prev = getTibetSettings();
+  const list: MediaEntry[] = prev.media.map((m) => ({
+    ...m,
+    aliases: [...m.aliases],
+    domains: [...m.domains],
+    accounts: m.accounts.map((a) => ({ ...a })),
+  }));
+  const added: string[] = [];
+  const enriched: string[] = [];
+  let changed = false;
+
+  for (const c of candidates) {
+    const name = str(c.name, "", 30);
+    if (!name) continue;
+    const uid = c.platform === "kuaishou" ? kuaishouEidOf(c.uid ?? "") : douyinSecUidOf(c.uid ?? "");
+    // 查找是否已有同名媒体或别名/账号名
+    const existing = list.find(
+      (m) => m.name === name || m.aliases.includes(name) || m.accounts.some((a) => a.name === name || (uid && a.platform === c.platform && a.uid === uid)),
+    );
+    if (existing) {
+      if (uid) {
+        const sameAcc = existing.accounts.find((a) => a.platform === c.platform && (a.name === name || a.uid === uid));
+        if (sameAcc) {
+          if (!sameAcc.uid) {
+            sameAcc.uid = uid;
+            changed = true;
+            enriched.push(`${existing.name}(${name})`);
+          }
+        } else if (existing.accounts.length < 50) {
+          existing.accounts.push({ platform: c.platform, name, uid });
+          changed = true;
+          enriched.push(`${existing.name}(${name})`);
+        }
+      }
+      continue;
+    }
+    if (list.length >= 200) continue;
+    if (!isLikelyMediaAccount(name, Boolean(c.verified))) continue;
+    list.push({
+      name,
+      level: "other",
+      aliases: [name],
+      domains: [],
+      accounts: uid ? [{ platform: c.platform, name, uid }] : [{ platform: c.platform, name }],
+      enabled: true,
+    });
+    added.push(name);
+    changed = true;
+  }
+
+  if (changed) updateTibetSettings({ media: list });
+  return { added, enriched };
 }
 
 /** 生成一期报告后期号加一 */

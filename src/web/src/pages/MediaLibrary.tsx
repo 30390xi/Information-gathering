@@ -8,7 +8,7 @@ import type { MediaEntry, MediaLevel, Platform } from "../../../shared/types.ts"
 import { MEDIA_LEVEL_TEXT, PLATFORM_LABEL, PLATFORMS } from "../../../shared/types.ts";
 import { ACCOUNT_NAME_MAX, MEDIA_NAME_MAX, duplicateOf, mediaProblems, namesOf, namesSig, newRow, parsePastedAccounts, rowsOf, type AccountRow, type MediaNames, type MediaProblem } from "../lib/mediaAccounts.ts";
 import { Button, Field, TagInput, Toggle, cx } from "../ui.tsx";
-import { DouyinUidInput, WeiboUidInput } from "./WeiboAccounts.tsx";
+import { DouyinUidInput, KuaishouUidInput, WeiboUidInput } from "./WeiboAccounts.tsx";
 
 const LEVELS = Object.keys(MEDIA_LEVEL_TEXT) as MediaLevel[];
 const COLS = 7;
@@ -256,7 +256,7 @@ export function AccountsTable({ media, label, onChange }: { media: MediaNames; l
               <th className="w-10 pr-2 pb-1 font-normal">#</th>
               <th className="w-36 pr-2 pb-1 font-normal">平台</th>
               <th className="pr-2 pb-1 font-normal">账号名 / 来源名</th>
-              <th className="w-64 pr-2 pb-1 font-normal">账号 ID（微博 uid / 抖音 sec_uid）</th>
+              <th className="w-64 pr-2 pb-1 font-normal">账号 ID（微博 / 抖音 / 快手）</th>
               <th className="w-10 pb-1">
                 <span className="sr-only">删除</span>
               </th>
@@ -290,15 +290,17 @@ export function AccountsTable({ media, label, onChange }: { media: MediaNames; l
                       onPaste={(e) => paste(r, e)}
                     />
                     {dup[i] ? <span className="mt-0.5 block text-[12px] text-mid">和第 {dup[i]} 行重复，保存时只留一个</span> : null}
-                    {(r.platform === "weibo" || r.platform === "douyin") && r.uid && !r.name.trim() ? <span className="mt-0.5 block text-[12px] text-high">请填写账号名</span> : null}
+                    {(r.platform === "weibo" || r.platform === "douyin" || r.platform === "kuaishou") && r.uid && !r.name.trim() ? <span className="mt-0.5 block text-[12px] text-high">请填写账号名</span> : null}
                   </td>
                   <td className="py-1 pr-2">
                     {r.platform === "weibo" ? (
                       <WeiboUidInput value={r.uid} label={`第 ${n} 行的微博 uid`} onChange={(uid) => patch(r.id, { uid })} />
                     ) : r.platform === "douyin" ? (
                       <DouyinUidInput value={r.uid} label={`第 ${n} 行的抖音 sec_uid`} onChange={(uid) => patch(r.id, { uid })} />
+                    ) : r.platform === "kuaishou" ? (
+                      <KuaishouUidInput value={r.uid} label={`第 ${n} 行的快手 eid`} onChange={(uid) => patch(r.id, { uid })} />
                     ) : (
-                      <span className="block pt-1.5 text-ink-3" title="微博填 uid、抖音填 sec_uid，其余平台无需填写">
+                      <span className="block pt-1.5 text-ink-3" title="微博填 uid、抖音填 sec_uid、快手填 eid，其余平台无需填写">
                         —
                       </span>
                     )}

@@ -3,7 +3,7 @@
  */
 import { useId, useState, type ClipboardEvent } from "react";
 import { ExternalLink, Plus, Trash2 } from "lucide-react";
-import { douyinSecUidOf, weiboUidOf } from "../../../shared/types.ts";
+import { douyinSecUidOf, kuaishouEidOf, weiboUidOf } from "../../../shared/types.ts";
 import { ACCOUNT_NAME_MAX, duplicateUidOf, newWeiboRow, parsePastedWeibo, weiboAccountsOfRows, weiboRowsOf, type WeiboAccount, type WeiboRow } from "../lib/mediaAccounts.ts";
 import { Button } from "../ui.tsx";
 
@@ -72,6 +72,45 @@ export function DouyinUidInput({ value, onChange, label }: { value: string; onCh
         />
         {value ? (
           <a href={`https://www.douyin.com/user/${value}`} target="_blank" rel="noreferrer noopener" title="打开抖音主页核对" aria-label={`打开${label}对应的抖音主页`} className="shrink-0 rounded p-1.5 text-ink-3 hover:bg-sunken hover:text-ink">
+            <ExternalLink className="size-3.5" aria-hidden />
+          </a>
+        ) : null}
+      </div>
+      {note && (
+        <span id={noteId} className="mt-0.5 block text-[12px] text-high">
+          {note}
+        </span>
+      )}
+    </>
+  );
+}
+
+/** 快手 eid 输入框：可直接粘贴主页链接（kuaishou.com/profile/3x...）或 eid */
+export function KuaishouUidInput({ value, onChange, label }: { value: string; onChange: (uid: string) => void; label: string }) {
+  const [note, setNote] = useState("");
+  const noteId = useId();
+  return (
+    <>
+      <div className="flex items-center gap-1">
+        <input
+          className="field tnum !h-8 !py-0"
+          value={value}
+          aria-label={label}
+          aria-describedby={note ? noteId : undefined}
+          placeholder="eid 或快手主页链接"
+          onChange={(e) => {
+            const text = e.target.value;
+            const uid = kuaishouEidOf(text);
+            if (text.trim() && !uid) {
+              setNote("看不出 eid：要填 kuaishou.com/profile/ 后面 3x 开头那串字符，或直接粘贴主页链接");
+              return;
+            }
+            setNote("");
+            onChange(uid);
+          }}
+        />
+        {value ? (
+          <a href={`https://www.kuaishou.com/profile/${value}`} target="_blank" rel="noreferrer noopener" title="打开快手主页核对" aria-label={`打开${label}对应的快手主页`} className="shrink-0 rounded p-1.5 text-ink-3 hover:bg-sunken hover:text-ink">
             <ExternalLink className="size-3.5" aria-hidden />
           </a>
         ) : null}
