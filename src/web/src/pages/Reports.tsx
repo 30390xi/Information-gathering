@@ -21,6 +21,24 @@ const KINDS: ReportKind[] = ["daily", "weekly", "monthly", "special"];
 const SPECIAL_PLATFORMS: Platform[] = [...new Set<Platform>(["xhs", "douyin", "weibo", "channels", "wechat", "kuaishou", "news", "paper", ...PLATFORMS])];
 const DEFAULT_MEDIA = ["新华社", "人民日报", "中央广播电视总台", "西藏日报", "西藏广播电视台", "经济日报"];
 
+/** 「全选」：全部勾上 / 全部取消；只勾了一部分时显示半选 */
+function SelectAll<T extends string>({ all, selected, onChange }: { all: readonly T[]; selected: T[]; onChange: (v: T[]) => void }) {
+  const n = all.filter((x) => selected.includes(x)).length;
+  return (
+    <label className="inline-flex items-center gap-1.5 text-[14px] font-medium">
+      <input
+        type="checkbox"
+        checked={all.length > 0 && n === all.length}
+        ref={(el) => {
+          if (el) el.indeterminate = n > 0 && n < all.length;
+        }}
+        onChange={(e) => onChange(e.target.checked ? [...all] : [])}
+      />
+      全选
+    </label>
+  );
+}
+
 function rangeLabel(r: Pick<ReportSummary, "kind" | "startDay" | "endDay">): string {
   return r.startDay === r.endDay ? r.endDay : `${r.startDay} 至 ${r.endDay}`;
 }
@@ -138,6 +156,7 @@ export function GenerateReportDialog({ open, onClose }: { open: boolean; onClose
             </Field>
             <Field label="发布媒体" group hint="在「西藏专项设置 → 官方媒体」里增删媒体、补充账号名和网站">
               <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                <SelectAll all={allMedia} selected={media} onChange={setMedia} />
                 {allMedia.map((m) => (
                   <label key={m} className="inline-flex items-center gap-1.5 text-[14px]">
                     <input type="checkbox" checked={media.includes(m)} onChange={(e) => setMedia((l) => toggle(l, m, e.target.checked))} />
@@ -148,6 +167,7 @@ export function GenerateReportDialog({ open, onClose }: { open: boolean; onClose
             </Field>
             <Field label="平台" group hint="新闻 = 媒体官网；数字报 = 报纸电子版">
               <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                <SelectAll all={SPECIAL_PLATFORMS} selected={platforms} onChange={setPlatforms} />
                 {SPECIAL_PLATFORMS.map((p) => (
                   <label key={p} className="inline-flex items-center gap-1.5 text-[14px]">
                     <input type="checkbox" checked={platforms.includes(p)} onChange={(e) => setPlatforms((l) => toggle(l, p, e.target.checked))} />
